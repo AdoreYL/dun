@@ -51,7 +51,7 @@ dun uninstall            # 全部卸载
 - `…/sub`：v2rayN、Shadowrocket、NekoBox 用
 - `…/clash`：Clash Verge、FlClash 这类 mihomo 客户端用，自带「自动选择」分组
 
-装了 CF WS 的话，订阅走 CF WS 的域名，VPS 的 IP 被墙了也能更新。订阅里除了原始的 CF WS 节点，还会带上一批优选地址：
+没装 CF WS 的话，订阅走 Reality 的端口，在菜单里改了 Reality 端口，订阅地址会跟着变，dun 会把新地址打出来，客户端里要删掉旧订阅重新导入。装了 CF WS 的话，订阅走 CF WS 的域名，不跟端口走，VPS 的 IP 被墙了也能更新。订阅里除了原始的 CF WS 节点，还会带上一批优选地址：
 
 - wetest 的三网优选 IP，每 3 小时自动刷新
 - 内置优选域名，刷新时逐个解析，解析不到 Cloudflare 的自动剔除
@@ -301,6 +301,10 @@ sing-box 官方客户端、Clash Verge Rev、FlClash 这类 mihomo 内核的客�
 **Alpine 能用吗？**
 
 能。一键命令用上面 `wget … | sh` 那条。服务交给 OpenRC 管，开机自启。日志在 `/var/log/dun-sb.log` 和 `/var/log/dun.log`，超过 20MB 会自动只留最后 2MB，不会把小鸡的硬盘写满。Hy2 端口跳跃要的 iptables，dun 会用 apk 自己装上；LXC 小鸡不给加转发规则的，Hy2 自动改成单端口。
+
+**申请证书报 No TXT record found？**
+
+Let's Encrypt 是顺着公网的 NS 委托去查验证记录的，域名的 NS 没交给 Cloudflare 就查不到。dun 碰到这种报错会用公共 DNS 查一遍 NS，告诉你现在指向哪里。免费二级域名最常见：在 Cloudflare 里加好了，但发放方那边没把 NS 改成 Cloudflare 给的两个。去发放方后台改 NS，生效后重新安装；发放方不支持改 NS 的域名用不了。
 
 **证书会过期吗？**
 
