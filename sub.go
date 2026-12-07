@@ -295,7 +295,7 @@ func q(s string) string { return strconv.Quote(s) }
 
 func buildNodes(st *State) []node {
 	var ns []node
-	base := nodeName()
+	base := nodeNameOf(st)
 	if st.Reality != nil {
 		n := base + "-Reality"
 		r := st.Reality

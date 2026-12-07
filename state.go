@@ -24,7 +24,7 @@ const (
 	svcBox      = "dun-sb"
 	svcWeb      = "dun"
 	rulePrefix  = "dun ws "
-	repo        = "byJoey/dun"
+	repo        = "AdoreYL/dun"
 )
 
 type DNSRecord struct {
@@ -136,12 +136,14 @@ type State struct {
 	IP4       string      `json:"ip4,omitempty"`
 	IP6       string      `json:"ip6,omitempty"`
 	PortMode  string      `json:"port_mode,omitempty"` // direct 或 mapped，旧版 nat 只反映地址是否一致
+	NodeName  string      `json:"node_name,omitempty"`
 	Zone      *Zone       `json:"zone,omitempty"`
 	TLS       *TLSHost    `json:"tls,omitempty"`
 	Reality   *Reality    `json:"reality,omitempty"`
 	AnyTLS    *AnyTLS     `json:"anytls,omitempty"`
 	WS        *WS         `json:"ws,omitempty"`
 	Hy2       *Hy2        `json:"hy2,omitempty"`
+	SS2022    *SS2022     `json:"ss2022,omitempty"`
 	Disguise  Disguise    `json:"disguise"`
 	Token     string      `json:"token,omitempty"`
 	CFIP      CFIPOpt     `json:"cfip"`
@@ -170,7 +172,7 @@ func (s *State) save() {
 }
 
 func (s *State) installed() bool {
-	return s.Reality != nil || s.AnyTLS != nil || s.WS != nil || s.Hy2 != nil
+	return s.Reality != nil || s.AnyTLS != nil || s.WS != nil || s.Hy2 != nil || s.SS2022 != nil
 }
 
 // 节点域名和证书被谁用着

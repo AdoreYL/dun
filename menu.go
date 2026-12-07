@@ -13,7 +13,7 @@ import (
 )
 
 func protoLabel(k string) string {
-	return map[string]string{"reality": "Reality 偷自己", "anytls": "AnyTLS", "ws": "CF WS", "hy2": "Hysteria2"}[k]
+	return map[string]string{"reality": "Reality 偷自己", "anytls": "AnyTLS", "ws": "CF WS", "hy2": "Hysteria2", "ss2022": "Shadowsocks 2022（纯落地）"}[k]
 }
 
 func pickProto(st *State) string {
@@ -29,6 +29,9 @@ func pickProto(st *State) string {
 	}
 	if st.Hy2 != nil {
 		ks = append(ks, "hy2")
+	}
+	if st.SS2022 != nil {
+		ks = append(ks, "ss2022")
 	}
 	if len(ks) == 0 {
 		warn("还没装任何协议")
@@ -60,7 +63,7 @@ func showLinks(st *State) {
 		b.WriteString("【订阅】Clash Verge / FlClash / mihomo\n" + base + "/clash\n\n")
 		qrs = append(qrs, base+"/sub")
 	}
-	base := nodeName()
+	base := nodeNameOf(st)
 	if st.Reality != nil {
 		l := linkReality(st, base+"-Reality")
 		b.WriteString("【Reality 偷自己】直连，速度最好\n" + l + "\n\n")
@@ -89,6 +92,11 @@ func showLinks(st *State) {
 		b.WriteString("\n")
 		qrs = append(qrs, l)
 	}
+	if st.SS2022 != nil {
+		l := linkSS2022(st, base+"-SS2022")
+		b.WriteString(fmt.Sprintf("【Shadowsocks 2022】纯落地使用，不进订阅，不建议直接过墙（%s，端口 %d）\n%s\n\n", st.SS2022.Method, st.SS2022.PubPort, l))
+		qrs = append(qrs, l)
+	}
 
 	writeFileAtomic(linksPath, []byte(b.String()), 0600)
 	hr()
@@ -111,6 +119,10 @@ func showLinks(st *State) {
 func showMihomo(st *State) {
 	if !st.installed() {
 		warn("还没装任何协议")
+		return
+	}
+	if len(buildNodes(st)) == 0 {
+		warn("当前没有可进订阅的节点（SS-2022 不进订阅，请用 dun links 查看单节点链接）")
 		return
 	}
 	if base := subBase(st); base != "" {
@@ -143,13 +155,21 @@ func changePort(st *State) {
 	case "hy2":
 		st.Hy2.Port, st.Hy2.PubPort = port, pub
 		fwOpenProto(fmt.Sprint(port), "udp")
-		setHy2Range(st.Hy2, st.PortMode)
+		askHy2Range(st.Hy2, st.PortMode)
 		if st.Hy2.HopStart > 0 {
 			fwOpenProto(fmt.Sprintf("%d:%d", st.Hy2.HopStart, st.Hy2.HopEnd), "udp")
 			info("云安全组请放行 UDP %d 和 %d-%d", pub, st.Hy2.HopStart, st.Hy2.HopEnd)
 		}
 		applyAll(st)
 		ok("Hy2 监听 UDP %d，外网端口 %d", port, pub)
+		return
+
+	case "ss2022":
+		st.SS2022.Port, st.SS2022.PubPort = port, pub
+		fwOpen(port)
+		fwOpenProto(fmt.Sprint(port), "udp")
+		applyAll(st)
+		ok("SS-2022 端口已改成 %d（TCP+UDP），请用 dun links 重新复制单节点链接", port)
 		return
 
 	case "reality":
@@ -205,6 +225,8 @@ func resetSecret(st *State) {
 		fresh := newHy2(st.Hy2.Port, st.Hy2.PubPort)
 		fresh.HopStart, fresh.HopEnd = st.Hy2.HopStart, st.Hy2.HopEnd
 		st.Hy2 = fresh
+	case "ss2022":
+		resetSS2022Secret(st)
 	}
 	applyAll(st)
 	ok("%s 的凭据已重置，旧链接作废", protoLabel(k))
@@ -218,7 +240,7 @@ func removeOne(st *State) {
 	}
 	oldSub := subBase(st)
 	map[string]func(*State){"reality": removeReality, "anytls": removeAnyTLS, "ws": removeWS,
-		"hy2": removeHy2}[k](st)
+		"hy2": removeHy2, "ss2022": removeSS2022}[k](st)
 	subMoved(st, oldSub)
 }
 
@@ -467,6 +489,9 @@ func uninstallAll(st *State) {
 	if st.Hy2 != nil {
 		removeHy2(st)
 	}
+	if st.SS2022 != nil {
+		removeSS2022(st)
+	}
 	if st.WS != nil {
 		removeWS(st)
 	}
@@ -528,6 +553,14 @@ func statusLine(st *State) {
 		}
 	}
 	fmt.Printf("  Hysteria2: %s\n", p(st.Hy2 != nil, h))
+	ss := ""
+	if st.SS2022 != nil {
+		ss = fmt.Sprintf("端口 %d（%s，不进订阅）", st.SS2022.Port, st.SS2022.Method)
+	}
+	fmt.Printf("  Shadowsocks 2022: %s\n", p(st.SS2022 != nil, ss))
+	if st.NodeName != "" {
+		fmt.Printf("  节点名称: %s（自定义）\n", st.NodeName)
+	}
 	if st.TLS != nil {
 		fmt.Printf("  节点域名: %s\n", st.TLS.Host)
 	}
@@ -583,6 +616,8 @@ func menu(st *State) {
  20. 全部卸载
 ────────────────────────────────────────────
  21. 出站分流：WARP、落地代理
+ 22. 安装 Shadowsocks 2022（纯落地，不进订阅）
+ 23. 设置自定义节点名称
   0. 退出
 `)
 		switch ask("请选择", "") {
@@ -637,6 +672,11 @@ func menu(st *State) {
 		case "21":
 			routeMenu(st)
 			continue
+		case "22":
+			installSS2022(st)
+			showLinks(st)
+		case "23":
+			setNodeNameMenu(st)
 		case "0", "q":
 			return
 		default:

@@ -144,6 +144,9 @@ func sbConfig(st *State) (map[string]any, int) {
 			"transport": map[string]any{"type": "ws", "path": w.Path},
 		})
 	}
+	if s := st.SS2022; s != nil {
+		inb = append(inb, ss2022Inbound(s))
+	}
 	n := len(inb)
 	// 服务端只拦两样：BT（商家看到会封机）和访问内网地址
 	rules := []any{
@@ -256,6 +259,9 @@ func applyAll(st *State) {
 	if st.WS != nil {
 		want = append(want, st.WS.Port, st.WS.Inner)
 	}
+	if st.SS2022 != nil {
+		want = append(want, st.SS2022.Port)
+	}
 	for i := 0; i < 20; i++ {
 		bad := 0
 		for _, p := range want {
@@ -265,6 +271,9 @@ func applyAll(st *State) {
 		}
 		if st.Hy2 != nil && udpOwner(st.Hy2.Port) != "ours" {
 			bad = st.Hy2.Port
+		}
+		if st.SS2022 != nil && udpOwner(st.SS2022.Port) != "ours" {
+			bad = st.SS2022.Port
 		}
 		if bad == 0 {
 			ok("服务已运行")

@@ -538,7 +538,7 @@ func installHy2(st *State) {
 	port := askUDPPort(st, randUDPPort())
 	pub := askPubPort(st, port)
 	h := newHy2(port, pub)
-	setHy2Range(h, st.PortMode)
+	askHy2Range(h, st.PortMode)
 	tlsHostEnsure(st)
 	st.Hy2 = h
 	fwOpenProto(fmt.Sprint(port), "udp")
