@@ -123,7 +123,12 @@ func TestSS2022LinkRoundTripAndNotInSub(t *testing.T) {
 	if err != nil {
 		t.Fatalf("subV2ray 解码失败: %v", err)
 	}
-	if strings.Contains(string(subRaw), "ss://") || strings.Contains(string(subRaw), "SS2022") {
+	for _, line := range strings.Split(strings.TrimSpace(string(subRaw)), "\n") {
+		if strings.HasPrefix(line, "ss://") {
+			t.Fatalf("subV2ray 不应包含 ss:// 节点: %s", line)
+		}
+	}
+	if strings.Contains(string(subRaw), "SS2022") || strings.Contains(string(subRaw), "28388") {
 		t.Fatalf("subV2ray 不应包含 SS2022: %s", string(subRaw))
 	}
 	clash := subClash(st)
