@@ -5,10 +5,8 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	mrand "math/rand/v2"
-	"net/http"
 	"os"
 	"regexp"
 	"strconv"
@@ -157,36 +155,12 @@ func dnsSet(st *State, c *CF, host string, proxied bool) string {
 
 // 同名的解析先删掉再加自己的；原来有的已经在选子域名时备份了
 func dnsPut(st *State, c *CF, host string, proxied bool) (string, error) {
-	if rs, err := c.DNSList(st.Zone.ID, host); err == nil {
-		for _, r := range rs {
-			c.DNSDelete(st.Zone.ID, r.ID)
-		}
-	}
-	rec := DNSRecord{Type: "A", Name: host, Content: st.IP4, Proxied: proxied, TTL: 1, Comment: "dun"}
-	if st.IP4 == "" {
-		rec.Type, rec.Content = "AAAA", st.IP6
-	}
-	return c.DNSCreate(st.Zone.ID, rec)
+	return dnsPutByMode(st, c, host, proxied)
 }
 
 // 删掉自己那条解析，再把原来被覆盖的放回去；那条已经不在了也算删掉
 func dnsDrop(st *State, c *CF, host, id string, backup []DNSRecord) error {
-	if c == nil || st.Zone == nil {
-		warn("没有 CF 凭据，%s 的解析请自己去 CF 后台删", host)
-		return errors.New("没有 CF 凭据")
-	}
-	if id != "" {
-		var apiErr *cfAPIError
-		if err := c.DNSDelete(st.Zone.ID, id); err != nil && !(errors.As(err, &apiErr) && apiErr.status == http.StatusNotFound) {
-			return err
-		}
-	}
-	for _, r := range backup {
-		if _, err := c.DNSCreate(st.Zone.ID, r); err == nil {
-			info("已还原 %s 原有的 %s 解析", host, r.Type)
-		}
-	}
-	return nil
+	return dnsDropByIDs(st, c, host, id, backup)
 }
 
 func wsRules(st *State, c *CF) {
@@ -230,7 +204,7 @@ func pickTLSHost(st *State, c *CF) *TLSHost {
 	mid := randLabel(5) + "." + st.Zone.Name
 	host, bk := cfPickHostUnder(st, c, "节点域名", mid)
 	id := dnsSet(st, c, host, false)
-	ok("解析 %s → %s（仅 DNS）", host, st.srvAddr())
+	ok("解析 %s → %s（仅 DNS）", host, srvAddrLabel(st))
 	return &TLSHost{Host: host, CertName: "*." + mid, RecordID: id, Backup: bk}
 }
 
@@ -273,7 +247,7 @@ func changeNodeHost(st *State) {
 	st.TLS = fresh
 	info("申请证书 %s", fresh.CertName)
 	if err := issueCert(st, c); err != nil {
-		c.DNSDelete(st.Zone.ID, fresh.RecordID)
+		dnsDrop(st, c, fresh.Host, fresh.RecordID, fresh.Backup)
 		st.TLS = &old
 		st.save()
 		die("证书申请失败，没换：%v", err)
@@ -320,6 +294,7 @@ func installReality(st *State) {
 	}
 	hr()
 	info("安装 VLESS + Vision + Reality（偷自己）")
+	ensureIPMode(st)
 	port := askPort(st, "Reality 监听端口", defPort(st, 443), "reality")
 	pub := askPubPort(st, port)
 	tlsHostEnsure(st)
@@ -339,6 +314,7 @@ func installAnyTLS(st *State) {
 	}
 	hr()
 	info("安装 AnyTLS")
+	ensureIPMode(st)
 	port := askPort(st, "AnyTLS 监听端口", defPort(st, 443), "anytls")
 	pub := askPubPort(st, port)
 	tlsHostEnsure(st)
@@ -355,6 +331,7 @@ func installWS(st *State) {
 	}
 	hr()
 	info("安装 VLESS + WS，走 Cloudflare CDN")
+	ensureIPMode(st)
 	port := askPort(st, "WS 监听端口（CF 回源到这个端口）", randPort(st), "ws")
 	pub := askPubPort(st, port)
 	c := cfLogin()
@@ -374,7 +351,7 @@ func installWS(st *State) {
 	applyAll(st)
 	st.WS.RecordID = dnsSet(st, c, host, true)
 	st.save()
-	ok("解析 %s → %s（CF 代理）", host, st.srvAddr())
+	ok("解析 %s → %s（CF 代理）", host, srvAddrLabel(st))
 	wsRules(st, c)
 	ok("CF 回源规则：%s → 端口 %d，SSL 只对这个子域名用 Flexible", host, pub)
 	if n, err := refreshWetest(st); err != nil {
@@ -535,6 +512,7 @@ func installHy2(st *State) {
 	}
 	hr()
 	info("安装 Hysteria2：gecko 混淆 + 端口跳跃，参数每台机器随机")
+	ensureIPMode(st)
 	port := askUDPPort(st, randUDPPort())
 	pub := askPubPort(st, port)
 	h := newHy2(port, pub)

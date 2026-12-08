@@ -296,55 +296,7 @@ func q(s string) string { return strconv.Quote(s) }
 func buildNodes(st *State) []node {
 	var ns []node
 	base := nodeNameOf(st)
-	if st.Reality != nil {
-		n := base + "-Reality"
-		r := st.Reality
-		ns = append(ns, node{n, linkReality(st, n), fmt.Sprintf(`  - name: %s
-    type: vless
-    server: %s
-    port: %d
-    uuid: %s
-    network: tcp
-    tls: true
-    udp: true
-    flow: xtls-rprx-vision
-    servername: %s
-    client-fingerprint: chrome
-    reality-opts:
-      public-key: %s
-      short-id: %s
-`, q(n), strings.Trim(st.srvAddr(), "[]"), r.PubPort, r.UUID, st.TLS.Host, r.PublicKey, q(r.ShortID))})
-	}
-	if st.AnyTLS != nil {
-		n := base + "-AnyTLS"
-		a := st.AnyTLS
-		ns = append(ns, node{n, linkAnyTLS(st, n), fmt.Sprintf(`  - name: %s
-    type: anytls
-    server: %s
-    port: %d
-    password: %s
-    sni: %s
-    client-fingerprint: chrome
-    udp: true
-`, q(n), st.TLS.Host, a.PubPort, q(a.Password), st.TLS.Host)})
-	}
-	if h := st.Hy2; h != nil {
-		n := base + "-Hy2"
-		extra := ""
-		if h.HopStart > 0 {
-			extra += fmt.Sprintf("    ports: %d-%d\n    hop-interval: %d\n", h.HopStart, h.HopEnd, h.HopSec)
-		}
-		extra += fmt.Sprintf("    obfs: gecko\n    obfs-password: %s\n    obfs-min-packet-size: %d\n    obfs-max-packet-size: %d\n",
-			q(h.Obfs), h.CMinPkt, h.CMaxPkt)
-		ns = append(ns, node{n, linkHy2(st, n), fmt.Sprintf(`  - name: %s
-    type: hysteria2
-    server: %s
-    port: %d
-%s    password: %s
-    sni: %s
-    alpn: [h3]
-`, q(n), st.TLS.Host, h.PubPort, extra, q(h.Password), st.TLS.Host)})
-	}
+	ns = append(ns, buildDirectNodes(st, base)...)
 	if st.WS != nil {
 		w := st.WS
 		addrs := append([]CFAddr{{Addr: w.Host, Port: 443, Name: base + "-CF-WS"}}, cfAddrs(st)...)

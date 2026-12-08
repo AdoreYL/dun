@@ -20,6 +20,7 @@ func usage() {
   dun install <reality|anytls|ws|all|hy2|ss2022>
   dun remove  <reality|anytls|ws|hy2|ss2022>
   dun name [名称|reset]        设置或恢复自定义节点名称
+  dun ipmode [v4|v6|dual]      设置 IP 模式（仅 IPv4 / 仅 IPv6 / 双栈）
   dun links                    查看订阅和链接
   dun mihomo                   输出 mihomo / Clash 配置
   dun cfip                     立即刷新优选 IP
@@ -235,6 +236,8 @@ func main() {
 		changeNodeHost(st)
 	case "name":
 		setNodeNameCmd(st, args[1])
+	case "ipmode":
+		setIPModeCmd(st, args[1])
 	case "uninstall":
 		uninstallAll(st)
 	case "warp":

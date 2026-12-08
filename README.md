@@ -1,6 +1,12 @@
-# dun 盾
+# dun 盾（AdoreYL Fork 定制版）
 
-一条命令装好三种节点：Reality 偷自己、AnyTLS、套 Cloudflare 的 VLESS + WS；线路差的机器还可以加装 Hysteria2。装完输入 `dun` 就能管理。
+> 本仓库基于 [byJoey/dun](https://github.com/byJoey/dun) 二次开发，在保留上游全部防封特性与自动升级架构的基础上，新增 4 项实用能力：
+> - **Shadowsocks 2022 纯落地协议**（菜单 `22` / `dun install ss2022`）：不强绑域名、**不进入 `/sub` 与 `/clash` 订阅**，仅输出单节点 `ss://` 链接与二维码，避免直连误连，同时共享屏蔽 BT、屏蔽内网与 WARP 服务端分流。
+> - **自定义节点名称**（菜单 `23` / `dun name <名称>`）：订阅与链接实时生效，方便多机聚合进 Sub-Store 不重名。
+> - **Hysteria2 自定义端口跳跃范围**（菜单 `5` / `10`）：保留随机默认值，支持手动输入 `起-止`（如 `20000-20500`）或填 `0` 走单端口。
+> - **智能检测 IPv4 / IPv6 与双栈双节点模式**（菜单 `24` / `dun ipmode`）：单栈自动匹配，双栈可选「双栈独立节点（IPv4 + IPv6）」——服务端单端口共用，客户端拆出独立 `-v6` 节点，IPv4 遇特殊时期受阻时可秒切 IPv6。
+
+一条命令装好三种节点：Reality 偷自己、AnyTLS、套 Cloudflare 的 VLESS + WS；线路差的机器还可以加装 Hysteria2，纯落地小鸡可单独加装 Shadowsocks 2022。装完输入 `dun` 就能管理。
 
 dun 是一个 Go 写的单文件程序。节点由官方 sing-box 跑，伪装站、订阅和证书续期由 dun 自己的后台服务负责。
 
@@ -17,16 +23,24 @@ dun 是一个 Go 写的单文件程序。节点由官方 sing-box 跑，伪装�
 登录 VPS，执行：
 
 ```bash
-bash <(curl -fsSL https://github.com/byJoey/dun/releases/latest/download/install.sh)
+bash <(curl -fsSL https://github.com/AdoreYL/dun/releases/latest/download/install.sh)
 ```
 
 Alpine 默认没有 bash 和 curl，换成这一条：
 
 ```sh
-wget -qO- https://github.com/byJoey/dun/releases/latest/download/install.sh | sh
+wget -qO- https://github.com/AdoreYL/dun/releases/latest/download/install.sh | sh
 ```
 
-菜单里选 `4` 三个一起装。中间会让你选 Cloudflare 凭据类型和域名，其他问题一路回车用默认值就行。装完屏幕上会打出订阅地址，复制进客户端就能用。
+如果 VPS 此前已经安装过原版 `byJoey/dun`，可直接覆盖一次二进制切换到本定制版（保留全部现有配置，之后直接 `dun upgrade` 即可）：
+
+```bash
+arch=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
+curl -fL "https://github.com/AdoreYL/dun/releases/latest/download/dun-linux-$arch" -o /usr/local/bin/dun.new && chmod +x /usr/local/bin/dun.new && mv -f /usr/local/bin/dun.new /usr/local/bin/dun
+systemctl restart dun 2>/dev/null || true
+```
+
+菜单里选 `4` 三个一起装（纯落地小鸡可直接选 `22` 单装 Shadowsocks 2022，无需域名）。中间会让你选 Cloudflare 凭据类型和域名（检测到双栈 IP 时还会询问仅 v4 / 仅 v6 / 双栈独立节点），其他问题一路回车用默认值就行。装完屏幕上会打出订阅地址或单节点链接，复制进客户端就能用。
 
 以后再管理，输入：
 
@@ -37,7 +51,9 @@ dun
 不想进菜单也可以直接敲命令：
 
 ```bash
-dun install reality      # 只装一个，reality / anytls / ws / all / hy2
+dun install reality      # 只装一个，reality / anytls / ws / all / hy2 / ss2022
+dun name SG-OCI          # 设置自定义节点名称（dun name reset 恢复主机名）
+dun ipmode dual          # 切换 IP 模式：v4 / v6 / dual（双栈）
 dun links                # 再看一遍订阅和链接
 dun log                  # 看日志
 dun syncip               # 机器换了 IP 以后同步解析
@@ -210,6 +226,9 @@ dun route rm 2
 | 18 | 更换 Cloudflare 凭据或域名，换了账号节点会跟着搬到新域名 |
 | 20 | 全部卸载 |
 | 21 | 出站分流：WARP、导入落地代理、分流规则、其他流量走哪、测出口 |
+| 22 | 安装 Shadowsocks 2022（纯落地模式，不进订阅，无需域名） |
+| 23 | 设置自定义节点名称（订阅与链接实时生效） |
+| 24 | 设置 IP 模式（仅 IPv4 / 仅 IPv6 / 双栈独立节点） |
 
 ## 常见问题
 
@@ -273,7 +292,7 @@ Reality 和 AnyTLS 默认用 443，被占了会提示换个端口，填别的也
 
 按这个顺序查：
 
-1. 云厂商后台的安全组有没有放行端口。甲骨文、谷歌云、AWS 都要在网页上单独放行，dun 只能处理机器里面的防火墙
+1. 云厂商后台的安全组有没有放行端口。甲骨文、谷歌云、AWS 都要在网页上单独放行，dun 只能处理机器里面的防火墙；使用 IPv6 或双栈节点时，安全组还需单独放行 IPv6（`::/0`）对应端口
 2. CF WS 刚装好，解析可能要一两分钟才生效
 3. 客户端是不是太老。AnyTLS 要新版客户端，见下一条
 4. 输入 `dun log` 看日志，有报错截图发到群里

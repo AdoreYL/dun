@@ -64,39 +64,8 @@ func showLinks(st *State) {
 		qrs = append(qrs, base+"/sub")
 	}
 	base := nodeNameOf(st)
-	if st.Reality != nil {
-		l := linkReality(st, base+"-Reality")
-		b.WriteString("【Reality 偷自己】直连，速度最好\n" + l + "\n\n")
-		qrs = append(qrs, l)
-	}
-	if st.AnyTLS != nil {
-		l := linkAnyTLS(st, base+"-AnyTLS")
-		b.WriteString("【AnyTLS】直连，客户端要支持 AnyTLS\n" + l + "\n\n")
-		qrs = append(qrs, l)
-	}
-	if st.WS != nil {
-		l := linkWS(st, CFAddr{Addr: st.WS.Host, Port: 443, Name: base + "-CF-WS"})
-		b.WriteString("【CF WS】走 Cloudflare，IP 被墙也能用\n" + l + "\n")
-		b.WriteString(fmt.Sprintf("订阅里另外带了 %d 个优选地址的 CF WS 节点\n\n", len(cfAddrs(st))))
-		qrs = append(qrs, l)
-	}
-	if st.Hy2 != nil {
-		l := linkHy2(st, base+"-Hy2")
-		if st.Hy2.HopStart > 0 {
-			b.WriteString("【Hysteria2】UDP，gecko 混淆 + 端口跳跃，线路差的机器用\n" + l + "\n")
-			b.WriteString(fmt.Sprintf("端口跳跃 %d-%d，订阅里已经带上\n", st.Hy2.HopStart, st.Hy2.HopEnd))
-		} else {
-			b.WriteString("【Hysteria2】UDP，gecko 混淆，单端口，线路差的机器用\n" + l + "\n")
-		}
-		b.WriteString(hy2ClientHint + "\n")
-		b.WriteString("\n")
-		qrs = append(qrs, l)
-	}
-	if st.SS2022 != nil {
-		l := linkSS2022(st, base+"-SS2022")
-		b.WriteString(fmt.Sprintf("【Shadowsocks 2022】纯落地使用，不进订阅，不建议直接过墙（%s，端口 %d）\n%s\n\n", st.SS2022.Method, st.SS2022.PubPort, l))
-		qrs = append(qrs, l)
-	}
+	appendDirectLinks(st, base, &b, &qrs)
+	appendSS2022Links(st, base, &b, &qrs)
 
 	writeFileAtomic(linksPath, []byte(b.String()), 0600)
 	hr()
@@ -114,6 +83,9 @@ func showLinks(st *State) {
 		info("链接里用的是你填的外网端口")
 	}
 	info("甲骨文、谷歌云、AWS 这类机器，记得在云后台的安全组也放行端口")
+	if m := effectiveIPMode(st); m == ipModeV6 || m == ipModeDual {
+		info("已启用 IPv6 节点，记得在云安全组放行 IPv6 (::/0) 对应端口")
+	}
 }
 
 func showMihomo(st *State) {
@@ -561,6 +533,9 @@ func statusLine(st *State) {
 	if st.NodeName != "" {
 		fmt.Printf("  节点名称: %s（自定义）\n", st.NodeName)
 	}
+	if (st.IP4 != "" && st.IP6 != "") || st.IPMode != "" {
+		fmt.Printf("  IP 模式: %s\n", ipModeLabel(st))
+	}
 	if st.TLS != nil {
 		fmt.Printf("  节点域名: %s\n", st.TLS.Host)
 	}
@@ -618,6 +593,7 @@ func menu(st *State) {
  21. 出站分流：WARP、落地代理
  22. 安装 Shadowsocks 2022（纯落地，不进订阅）
  23. 设置自定义节点名称
+ 24. 设置 IP 模式（仅 IPv4 / 仅 IPv6 / 双栈）
   0. 退出
 `)
 		switch ask("请选择", "") {
@@ -677,6 +653,8 @@ func menu(st *State) {
 			showLinks(st)
 		case "23":
 			setNodeNameMenu(st)
+		case "24":
+			setIPModeMenu(st)
 		case "0", "q":
 			return
 		default:

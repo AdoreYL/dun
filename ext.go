@@ -5,8 +5,16 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
+)
+
+const (
+	ipModeV4   = "v4"
+	ipModeV6   = "v6"
+	ipModeDual = "dual"
 )
 
 // SS2022 保存 Shadowsocks 2022 纯落地入站配置（不进入订阅）
@@ -56,9 +64,13 @@ func ss2022Inbound(s *SS2022) map[string]any {
 
 // linkSS2022 生成标准 SIP002 ss:// 单节点链接
 func linkSS2022(st *State, name string) string {
+	return linkSS2022At(st, strings.Trim(st.srvAddr(), "[]"), name)
+}
+
+func linkSS2022At(st *State, addr, name string) string {
 	s := st.SS2022
 	cred := base64.StdEncoding.EncodeToString([]byte(s.Method + ":" + s.Password))
-	return fmt.Sprintf("ss://%s@%s#%s", cred, hostPort(strings.Trim(st.srvAddr(), "[]"), s.PubPort), frag(name))
+	return fmt.Sprintf("ss://%s@%s#%s", cred, hostPort(strings.Trim(addr, "[]"), s.PubPort), frag(name))
 }
 
 func installSS2022(st *State) {
@@ -68,6 +80,7 @@ func installSS2022(st *State) {
 	}
 	hr()
 	info("安装 Shadowsocks 2022（纯落地使用，不进订阅，不建议直接过墙）")
+	ensureIPMode(st)
 	items := make([]string, 0, len(ss2022Methods))
 	for i, m := range ss2022Methods {
 		label := m.method
@@ -94,6 +107,9 @@ func installSS2022(st *State) {
 	applyAll(st)
 	ok("Shadowsocks 2022 安装完成（纯落地模式，不进订阅）")
 	info("甲骨文、谷歌云、AWS 这类机器，请在云后台安全组同时放行 TCP %d 和 UDP %d", pub, pub)
+	if m := effectiveIPMode(st); m == ipModeV6 || m == ipModeDual {
+		info("若通过 IPv6 连接，请同时在云安全组放行 IPv6 (::/0) 的 TCP/UDP %d", pub)
+	}
 }
 
 func removeSS2022(st *State) {
@@ -236,4 +252,437 @@ func askHy2Range(h *Hy2, mode string) {
 		h.HopStart, h.HopEnd = s, e
 		return
 	}
+}
+
+// ── 双栈 IP 模式与双节点生成 ─────────────────────────
+
+func effectiveIPMode(st *State) string {
+	if st == nil {
+		return ipModeV4
+	}
+	has4, has6 := st.IP4 != "", st.IP6 != ""
+	switch {
+	case has4 && !has6:
+		return ipModeV4
+	case !has4 && has6:
+		return ipModeV6
+	case has4 && has6:
+		switch st.IPMode {
+		case ipModeV4, ipModeV6, ipModeDual:
+			return st.IPMode
+		default:
+			return ipModeV4
+		}
+	default:
+		return ipModeV4
+	}
+}
+
+func ipModeLabel(st *State) string {
+	switch effectiveIPMode(st) {
+	case ipModeV6:
+		return "仅 IPv6"
+	case ipModeDual:
+		return "双栈（IPv4 + IPv6）"
+	default:
+		return "仅 IPv4"
+	}
+}
+
+// ensureIPMode 首次安装协议时识别单栈/双栈并记录 IP 模式
+func ensureIPMode(st *State) {
+	has4, has6 := st.IP4 != "", st.IP6 != ""
+	if has4 && !has6 {
+		if st.IPMode != ipModeV4 {
+			st.IPMode = ipModeV4
+			st.save()
+		}
+		return
+	}
+	if !has4 && has6 {
+		if st.IPMode != ipModeV6 {
+			st.IPMode = ipModeV6
+			st.save()
+		}
+		return
+	}
+	if !has4 && !has6 {
+		return
+	}
+	if st.IPMode == ipModeV4 || st.IPMode == ipModeV6 || st.IPMode == ipModeDual {
+		return
+	}
+	if in == nil {
+		st.IPMode = ipModeV4
+		st.save()
+		return
+	}
+	info("检测到双栈服务器（IPv4: %s，IPv6: %s）", st.IP4, st.IP6)
+	opts := []string{
+		"仅 IPv4",
+		"仅 IPv6",
+		"双栈独立节点（IPv4 + IPv6，推荐防封）",
+	}
+	i := choose(opts, 3)
+	switch i {
+	case 0:
+		st.IPMode = ipModeV4
+	case 1:
+		st.IPMode = ipModeV6
+	case 2:
+		st.IPMode = ipModeDual
+	default:
+		die("已取消")
+	}
+	st.save()
+	ok("IP 模式已设为 %s", ipModeLabel(st))
+}
+
+func setIPModeMenu(st *State) {
+	if st.IP4 == "" && st.IP6 == "" {
+		detectIP(st)
+	}
+	info("当前公网 IP：IPv4=%s  IPv6=%s", first(st.IP4, "无"), first(st.IP6, "无"))
+	info("当前 IP 模式：%s", ipModeLabel(st))
+	if st.IP4 == "" || st.IP6 == "" {
+		warn("当前服务器只有单栈 IP，无法切换其他 IP 模式")
+		return
+	}
+	opts := []string{
+		"仅 IPv4",
+		"仅 IPv6",
+		"双栈独立节点（IPv4 + IPv6，推荐防封）",
+	}
+	def := 1
+	switch effectiveIPMode(st) {
+	case ipModeV6:
+		def = 2
+	case ipModeDual:
+		def = 3
+	}
+	i := choose(opts, def)
+	if i < 0 {
+		return
+	}
+	modes := []string{ipModeV4, ipModeV6, ipModeDual}
+	setIPModeCmd(st, modes[i])
+}
+
+func setIPModeCmd(st *State, mode string) {
+	mode = strings.ToLower(strings.TrimSpace(mode))
+	if mode == "" {
+		setIPModeMenu(st)
+		return
+	}
+	switch mode {
+	case "4", "ipv4", ipModeV4:
+		mode = ipModeV4
+	case "6", "ipv6", ipModeV6:
+		mode = ipModeV6
+	case ipModeDual:
+		mode = ipModeDual
+	default:
+		warn("未知模式 %q，可选：v4 / v6 / dual", mode)
+		return
+	}
+	if st.IP4 == "" && st.IP6 == "" {
+		detectIP(st)
+	}
+	if mode != ipModeV6 && st.IP4 == "" {
+		warn("本机没有公网 IPv4，无法切到 %s", mode)
+		return
+	}
+	if mode != ipModeV4 && st.IP6 == "" {
+		warn("本机没有公网 IPv6，无法切到 %s", mode)
+		return
+	}
+	st.IPMode = mode
+	st.save()
+	if st.TLS != nil || st.WS != nil {
+		c := cfLoad()
+		if c == nil {
+			c = cfLogin()
+		}
+		syncDNSByMode(st, c)
+	}
+	ok("IP 模式已设为 %s（订阅与链接实时生效）", ipModeLabel(st))
+	if mode == ipModeV6 || mode == ipModeDual {
+		info("若使用 IPv6 节点，请在云厂商安全组放行 IPv6 (::/0) 的对应端口")
+	}
+}
+
+func syncDNSByMode(st *State, c *CF) {
+	if c == nil || st.Zone == nil {
+		return
+	}
+	if st.TLS != nil {
+		st.TLS.RecordID = dnsSet(st, c, st.TLS.Host, false)
+		ok("解析 %s → %s（仅 DNS）", st.TLS.Host, srvAddrLabel(st))
+	}
+	if st.WS != nil {
+		st.WS.RecordID = dnsSet(st, c, st.WS.Host, true)
+		ok("解析 %s → %s（CF 代理）", st.WS.Host, srvAddrLabel(st))
+	}
+	st.save()
+}
+
+func srvAddrLabel(st *State) string {
+	switch effectiveIPMode(st) {
+	case ipModeV6:
+		return st.IP6
+	case ipModeDual:
+		return st.IP4 + " / " + st.IP6
+	default:
+		return st.IP4
+	}
+}
+
+func dnsRecordsForMode(st *State, host string, proxied bool) []DNSRecord {
+	switch effectiveIPMode(st) {
+	case ipModeV6:
+		if st.IP6 == "" {
+			return nil
+		}
+		return []DNSRecord{{Type: "AAAA", Name: host, Content: st.IP6, Proxied: proxied, TTL: 1, Comment: "dun"}}
+	case ipModeDual:
+		var recs []DNSRecord
+		if st.IP4 != "" {
+			recs = append(recs, DNSRecord{Type: "A", Name: host, Content: st.IP4, Proxied: proxied, TTL: 1, Comment: "dun"})
+		}
+		if st.IP6 != "" {
+			recs = append(recs, DNSRecord{Type: "AAAA", Name: host, Content: st.IP6, Proxied: proxied, TTL: 1, Comment: "dun"})
+		}
+		return recs
+	default:
+		if st.IP4 == "" {
+			return nil
+		}
+		return []DNSRecord{{Type: "A", Name: host, Content: st.IP4, Proxied: proxied, TTL: 1, Comment: "dun"}}
+	}
+}
+
+// dnsPutByMode 按当前 IP 模式写入 A / AAAA 解析记录，多个记录 ID 用逗号连接
+func dnsPutByMode(st *State, c *CF, host string, proxied bool) (string, error) {
+	if rs, err := c.DNSList(st.Zone.ID, host); err == nil {
+		for _, r := range rs {
+			c.DNSDelete(st.Zone.ID, r.ID)
+		}
+	}
+	recs := dnsRecordsForMode(st, host, proxied)
+	if len(recs) == 0 {
+		return "", errors.New("没有可用的公网 IP 写入解析")
+	}
+	var ids []string
+	for _, rec := range recs {
+		id, err := c.DNSCreate(st.Zone.ID, rec)
+		if err != nil {
+			for _, created := range ids {
+				c.DNSDelete(st.Zone.ID, created)
+			}
+			return "", err
+		}
+		ids = append(ids, id)
+	}
+	return strings.Join(ids, ","), nil
+}
+
+// dnsDropByIDs 删除逗号分隔的一个或多个 DNS 记录 ID，再还原备份记录
+func dnsDropByIDs(st *State, c *CF, host, id string, backup []DNSRecord) error {
+	if c == nil || st.Zone == nil {
+		warn("没有 CF 凭据，%s 的解析请自己去 CF 后台删", host)
+		return errors.New("没有 CF 凭据")
+	}
+	for _, rid := range strings.Split(id, ",") {
+		rid = strings.TrimSpace(rid)
+		if rid == "" {
+			continue
+		}
+		var apiErr *cfAPIError
+		if err := c.DNSDelete(st.Zone.ID, rid); err != nil && !(errors.As(err, &apiErr) && apiErr.status == http.StatusNotFound) {
+			return err
+		}
+	}
+	for _, r := range backup {
+		if _, err := c.DNSCreate(st.Zone.ID, r); err == nil {
+			info("已还原 %s 原有的 %s 解析", host, r.Type)
+		}
+	}
+	return nil
+}
+
+type ipTarget struct {
+	addr   string
+	suffix string
+}
+
+func nodeTargets(st *State) []ipTarget {
+	switch effectiveIPMode(st) {
+	case ipModeV6:
+		return []ipTarget{{addr: st.IP6, suffix: ""}}
+	case ipModeDual:
+		return []ipTarget{
+			{addr: st.IP4, suffix: ""},
+			{addr: st.IP6, suffix: "-v6"},
+		}
+	default:
+		return []ipTarget{{addr: st.IP4, suffix: ""}}
+	}
+}
+
+func tlsTargets(st *State) []ipTarget {
+	if effectiveIPMode(st) == ipModeDual {
+		return []ipTarget{
+			{addr: st.IP4, suffix: ""},
+			{addr: st.IP6, suffix: "-v6"},
+		}
+	}
+	return []ipTarget{{addr: st.TLS.Host, suffix: ""}}
+}
+
+func yamlHost(addr string) string {
+	addr = strings.Trim(addr, "[]")
+	if strings.Contains(addr, ":") {
+		return q(addr)
+	}
+	return addr
+}
+
+func linkRealityAt(st *State, addr, name string) string {
+	r := st.Reality
+	return fmt.Sprintf("vless://%s@%s?encryption=none&flow=xtls-rprx-vision&security=reality&sni=%s&fp=chrome&pbk=%s&sid=%s&type=tcp#%s",
+		r.UUID, hostPort(strings.Trim(addr, "[]"), r.PubPort), st.TLS.Host, r.PublicKey, r.ShortID, frag(name))
+}
+
+func linkAnyTLSAt(st *State, server, name string) string {
+	a := st.AnyTLS
+	return fmt.Sprintf("anytls://%s@%s/?sni=%s#%s", a.Password, hostPort(strings.Trim(server, "[]"), a.PubPort), st.TLS.Host, frag(name))
+}
+
+func linkHy2At(st *State, server, name string) string {
+	h := st.Hy2
+	v := url.Values{}
+	v.Set("sni", st.TLS.Host)
+	v.Set("obfs", "gecko")
+	v.Set("obfs-password", h.Obfs)
+	if h.HopStart > 0 {
+		v.Set("mport", fmt.Sprintf("%d-%d", h.HopStart, h.HopEnd))
+	}
+	return fmt.Sprintf("hysteria2://%s@%s/?%s#%s", h.Password, hostPort(strings.Trim(server, "[]"), h.PubPort), v.Encode(), frag(name))
+}
+
+// buildDirectNodes 生成 Reality / AnyTLS / Hysteria2 节点（支持单栈与双栈独立节点，不含 SS2022）
+func buildDirectNodes(st *State, base string) []node {
+	var ns []node
+	if r := st.Reality; r != nil {
+		for _, tg := range nodeTargets(st) {
+			n := base + "-Reality" + tg.suffix
+			ns = append(ns, node{n, linkRealityAt(st, tg.addr, n), fmt.Sprintf(`  - name: %s
+    type: vless
+    server: %s
+    port: %d
+    uuid: %s
+    network: tcp
+    tls: true
+    udp: true
+    flow: xtls-rprx-vision
+    servername: %s
+    client-fingerprint: chrome
+    reality-opts:
+      public-key: %s
+      short-id: %s
+`, q(n), yamlHost(tg.addr), r.PubPort, r.UUID, st.TLS.Host, r.PublicKey, q(r.ShortID))})
+		}
+	}
+	if a := st.AnyTLS; a != nil {
+		for _, tg := range tlsTargets(st) {
+			n := base + "-AnyTLS" + tg.suffix
+			ns = append(ns, node{n, linkAnyTLSAt(st, tg.addr, n), fmt.Sprintf(`  - name: %s
+    type: anytls
+    server: %s
+    port: %d
+    password: %s
+    sni: %s
+    client-fingerprint: chrome
+    udp: true
+`, q(n), yamlHost(tg.addr), a.PubPort, q(a.Password), st.TLS.Host)})
+		}
+	}
+	if h := st.Hy2; h != nil {
+		extra := ""
+		if h.HopStart > 0 {
+			extra += fmt.Sprintf("    ports: %d-%d\n    hop-interval: %d\n", h.HopStart, h.HopEnd, h.HopSec)
+		}
+		extra += fmt.Sprintf("    obfs: gecko\n    obfs-password: %s\n    obfs-min-packet-size: %d\n    obfs-max-packet-size: %d\n",
+			q(h.Obfs), h.CMinPkt, h.CMaxPkt)
+		for _, tg := range tlsTargets(st) {
+			n := base + "-Hy2" + tg.suffix
+			ns = append(ns, node{n, linkHy2At(st, tg.addr, n), fmt.Sprintf(`  - name: %s
+    type: hysteria2
+    server: %s
+    port: %d
+%s    password: %s
+    sni: %s
+    alpn: [h3]
+`, q(n), yamlHost(tg.addr), h.PubPort, extra, q(h.Password), st.TLS.Host)})
+		}
+	}
+	return ns
+}
+
+// appendDirectLinks 输出 Reality / AnyTLS / Hy2 单栈或双栈链接文本与二维码列表
+func appendDirectLinks(st *State, base string, b *strings.Builder, qrs *[]string) {
+	if st.Reality != nil {
+		b.WriteString("【Reality 偷自己】直连，速度最好\n")
+		for _, tg := range nodeTargets(st) {
+			l := linkRealityAt(st, tg.addr, base+"-Reality"+tg.suffix)
+			b.WriteString(l + "\n")
+			*qrs = append(*qrs, l)
+		}
+		b.WriteString("\n")
+	}
+	if st.AnyTLS != nil {
+		b.WriteString("【AnyTLS】直连，客户端要支持 AnyTLS\n")
+		for _, tg := range tlsTargets(st) {
+			l := linkAnyTLSAt(st, tg.addr, base+"-AnyTLS"+tg.suffix)
+			b.WriteString(l + "\n")
+			*qrs = append(*qrs, l)
+		}
+		b.WriteString("\n")
+	}
+	if st.WS != nil {
+		l := linkWS(st, CFAddr{Addr: st.WS.Host, Port: 443, Name: base + "-CF-WS"})
+		b.WriteString("【CF WS】走 Cloudflare，IP 被墙也能用\n" + l + "\n")
+		b.WriteString(fmt.Sprintf("订阅里另外带了 %d 个优选地址的 CF WS 节点\n\n", len(cfAddrs(st))))
+		*qrs = append(*qrs, l)
+	}
+	if st.Hy2 != nil {
+		if st.Hy2.HopStart > 0 {
+			b.WriteString("【Hysteria2】UDP，gecko 混淆 + 端口跳跃，线路差的机器用\n")
+		} else {
+			b.WriteString("【Hysteria2】UDP，gecko 混淆，单端口，线路差的机器用\n")
+		}
+		for _, tg := range tlsTargets(st) {
+			l := linkHy2At(st, tg.addr, base+"-Hy2"+tg.suffix)
+			b.WriteString(l + "\n")
+			*qrs = append(*qrs, l)
+		}
+		if st.Hy2.HopStart > 0 {
+			b.WriteString(fmt.Sprintf("端口跳跃 %d-%d，订阅里已经带上\n", st.Hy2.HopStart, st.Hy2.HopEnd))
+		}
+		b.WriteString(hy2ClientHint + "\n\n")
+	}
+}
+
+// appendSS2022Links 输出单栈或双栈 SS-2022 单节点链接（不进入订阅）
+func appendSS2022Links(st *State, base string, b *strings.Builder, qrs *[]string) {
+	if st.SS2022 == nil {
+		return
+	}
+	b.WriteString(fmt.Sprintf("【Shadowsocks 2022】纯落地使用，不进订阅，不建议直接过墙（%s，端口 %d）\n", st.SS2022.Method, st.SS2022.PubPort))
+	for _, tg := range nodeTargets(st) {
+		l := linkSS2022At(st, tg.addr, base+"-SS2022"+tg.suffix)
+		b.WriteString(l + "\n")
+		*qrs = append(*qrs, l)
+	}
+	b.WriteString("\n")
 }

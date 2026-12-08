@@ -135,6 +135,7 @@ type Rule struct {
 type State struct {
 	IP4       string      `json:"ip4,omitempty"`
 	IP6       string      `json:"ip6,omitempty"`
+	IPMode    string      `json:"ip_mode,omitempty"` // v4 / v6 / dual
 	PortMode  string      `json:"port_mode,omitempty"` // direct 或 mapped，旧版 nat 只反映地址是否一致
 	NodeName  string      `json:"node_name,omitempty"`
 	Zone      *Zone       `json:"zone,omitempty"`
