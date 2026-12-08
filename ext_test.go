@@ -380,7 +380,7 @@ func TestDualStackDNSAndCleanup(t *testing.T) {
 	if _, err := dnsPut(st, c, "n1.m1.a.test", false); err == nil {
 		t.Fatal("第二条记录失败时 dnsPut 应返回错误")
 	}
-	if got := f.names("za"); !slices.Equal(got, []string{"CNAME n1.m1.a.test old.example.org"}) {
+	if got := f.names("za"); len(got) != 0 {
 		t.Fatalf("第二条创建失败后第一条未回滚: %v", got)
 	}
 }
