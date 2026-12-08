@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -79,7 +80,7 @@ func installSS2022(st *State) {
 		return
 	}
 	hr()
-	info("安装 Shadowsocks 2022（纯落地使用，不进订阅，不建议直接过墙）")
+	info("安装 Shadowsocks 2022（纯落地使用，不进总订阅，不建议直接过墙）")
 	ensureIPMode(st)
 	items := make([]string, 0, len(ss2022Methods))
 	for i, m := range ss2022Methods {
@@ -105,7 +106,7 @@ func installSS2022(st *State) {
 	fwOpen(port)
 	fwOpenProto(fmt.Sprint(port), "udp")
 	applyAll(st)
-	ok("Shadowsocks 2022 安装完成（纯落地模式，不进订阅）")
+	ok("Shadowsocks 2022 安装完成（纯落地模式，不进总订阅）")
 	info("甲骨文、谷歌云、AWS 这类机器，请在云后台安全组同时放行 TCP %d 和 UDP %d", pub, pub)
 	if m := effectiveIPMode(st); m == ipModeV6 || m == ipModeDual {
 		info("若通过 IPv6 连接，请同时在云安全组放行 IPv6 (::/0) 的 TCP/UDP %d", pub)
@@ -570,13 +571,15 @@ func linkHy2At(st *State, server, name string) string {
 	return fmt.Sprintf("hysteria2://%s@%s/?%s#%s", h.Password, hostPort(strings.Trim(server, "[]"), h.PubPort), v.Encode(), frag(name))
 }
 
-// buildDirectNodes 生成 Reality / AnyTLS / Hysteria2 节点（支持单栈与双栈独立节点，不含 SS2022）
-func buildDirectNodes(st *State, base string) []node {
+func buildRealityNodes(st *State, base string) []node {
+	if st == nil || st.Reality == nil || st.TLS == nil {
+		return nil
+	}
+	r := st.Reality
 	var ns []node
-	if r := st.Reality; r != nil {
-		for _, tg := range nodeTargets(st) {
-			n := base + "-Reality" + tg.suffix
-			ns = append(ns, node{n, linkRealityAt(st, tg.addr, n), fmt.Sprintf(`  - name: %s
+	for _, tg := range nodeTargets(st) {
+		n := base + "-Reality" + tg.suffix
+		ns = append(ns, node{n, linkRealityAt(st, tg.addr, n), fmt.Sprintf(`  - name: %s
     type: vless
     server: %s
     port: %d
@@ -591,12 +594,19 @@ func buildDirectNodes(st *State, base string) []node {
       public-key: %s
       short-id: %s
 `, q(n), yamlHost(tg.addr), r.PubPort, r.UUID, st.TLS.Host, r.PublicKey, q(r.ShortID))})
-		}
 	}
-	if a := st.AnyTLS; a != nil {
-		for _, tg := range tlsTargets(st) {
-			n := base + "-AnyTLS" + tg.suffix
-			ns = append(ns, node{n, linkAnyTLSAt(st, tg.addr, n), fmt.Sprintf(`  - name: %s
+	return ns
+}
+
+func buildAnyTLSNodes(st *State, base string) []node {
+	if st == nil || st.AnyTLS == nil || st.TLS == nil {
+		return nil
+	}
+	a := st.AnyTLS
+	var ns []node
+	for _, tg := range tlsTargets(st) {
+		n := base + "-AnyTLS" + tg.suffix
+		ns = append(ns, node{n, linkAnyTLSAt(st, tg.addr, n), fmt.Sprintf(`  - name: %s
     type: anytls
     server: %s
     port: %d
@@ -605,18 +615,25 @@ func buildDirectNodes(st *State, base string) []node {
     client-fingerprint: chrome
     udp: true
 `, q(n), yamlHost(tg.addr), a.PubPort, q(a.Password), st.TLS.Host)})
-		}
 	}
-	if h := st.Hy2; h != nil {
-		extra := ""
-		if h.HopStart > 0 {
-			extra += fmt.Sprintf("    ports: %d-%d\n    hop-interval: %d\n", h.HopStart, h.HopEnd, h.HopSec)
-		}
-		extra += fmt.Sprintf("    obfs: gecko\n    obfs-password: %s\n    obfs-min-packet-size: %d\n    obfs-max-packet-size: %d\n",
-			q(h.Obfs), h.CMinPkt, h.CMaxPkt)
-		for _, tg := range tlsTargets(st) {
-			n := base + "-Hy2" + tg.suffix
-			ns = append(ns, node{n, linkHy2At(st, tg.addr, n), fmt.Sprintf(`  - name: %s
+	return ns
+}
+
+func buildHy2Nodes(st *State, base string) []node {
+	if st == nil || st.Hy2 == nil || st.TLS == nil {
+		return nil
+	}
+	h := st.Hy2
+	extra := ""
+	if h.HopStart > 0 {
+		extra += fmt.Sprintf("    ports: %d-%d\n    hop-interval: %d\n", h.HopStart, h.HopEnd, h.HopSec)
+	}
+	extra += fmt.Sprintf("    obfs: gecko\n    obfs-password: %s\n    obfs-min-packet-size: %d\n    obfs-max-packet-size: %d\n",
+		q(h.Obfs), h.CMinPkt, h.CMaxPkt)
+	var ns []node
+	for _, tg := range tlsTargets(st) {
+		n := base + "-Hy2" + tg.suffix
+		ns = append(ns, node{n, linkHy2At(st, tg.addr, n), fmt.Sprintf(`  - name: %s
     type: hysteria2
     server: %s
     port: %d
@@ -624,9 +641,238 @@ func buildDirectNodes(st *State, base string) []node {
     sni: %s
     alpn: [h3]
 `, q(n), yamlHost(tg.addr), h.PubPort, extra, q(h.Password), st.TLS.Host)})
-		}
 	}
 	return ns
+}
+
+// buildDirectNodes 生成 Reality / AnyTLS / Hysteria2 节点（支持单栈与双栈独立节点，不含 SS2022）
+func buildDirectNodes(st *State, base string) []node {
+	var ns []node
+	ns = append(ns, buildRealityNodes(st, base)...)
+	ns = append(ns, buildAnyTLSNodes(st, base)...)
+	ns = append(ns, buildHy2Nodes(st, base)...)
+	return ns
+}
+
+// ── 分协议独立订阅 ───────────────────────────────────
+
+func buildProtoNodes(st *State, proto string) []node {
+	if st == nil {
+		return nil
+	}
+	base := nodeNameOf(st)
+	switch proto {
+	case "reality":
+		return buildRealityNodes(st, base)
+	case "anytls":
+		return buildAnyTLSNodes(st, base)
+	case "hy2":
+		return buildHy2Nodes(st, base)
+	case "ws":
+		return buildWSNodes(st, base)
+	default:
+		return nil
+	}
+}
+
+func encodeV2rayLinks(links []string) string {
+	return base64.StdEncoding.EncodeToString([]byte(strings.Join(links, "\n")))
+}
+
+func subV2rayProto(st *State, proto string) (string, bool) {
+	if st == nil {
+		return "", false
+	}
+	switch proto {
+	case "":
+		return subV2ray(st), true
+	case "ss2022":
+		if st.SS2022 == nil {
+			return "", false
+		}
+		base := nodeNameOf(st)
+		var ls []string
+		for _, tg := range nodeTargets(st) {
+			if tg.addr == "" {
+				continue
+			}
+			ls = append(ls, linkSS2022At(st, tg.addr, base+"-SS2022"+tg.suffix))
+		}
+		if len(ls) == 0 {
+			return "", false
+		}
+		return encodeV2rayLinks(ls), true
+	case "reality", "anytls", "hy2", "ws":
+		ns := buildProtoNodes(st, proto)
+		if len(ns) == 0 {
+			return "", false
+		}
+		ls := make([]string, 0, len(ns))
+		for _, n := range ns {
+			ls = append(ls, n.link)
+		}
+		return encodeV2rayLinks(ls), true
+	default:
+		return "", false
+	}
+}
+
+func subClashProto(st *State, proto string) (string, bool) {
+	if st == nil {
+		return "", false
+	}
+	switch proto {
+	case "":
+		return subClash(st), true
+	case "reality", "anytls", "hy2", "ws":
+		ns := buildProtoNodes(st, proto)
+		if len(ns) == 0 {
+			return "", false
+		}
+		return renderClash(ns), true
+	default:
+		// 显式拒绝 ss2022 与未知协议，防止 Clash url-test 直连测速落地节点
+		return "", false
+	}
+}
+
+func parseSubPath(token, path string) (proto string, clash bool, ok bool) {
+	if token == "" {
+		return "", false, false
+	}
+	prefix := "/" + token + "/"
+	if !strings.HasPrefix(path, prefix) {
+		return "", false, false
+	}
+	rest := strings.TrimPrefix(path, prefix)
+	switch rest {
+	case "sub":
+		return "", false, true
+	case "clash":
+		return "", true, true
+	case "sub/reality", "sub/anytls", "sub/hy2", "sub/ws", "sub/ss2022":
+		return strings.TrimPrefix(rest, "sub/"), false, true
+	case "clash/reality", "clash/anytls", "clash/hy2", "clash/ws":
+		return strings.TrimPrefix(rest, "clash/"), true, true
+	default:
+		return "", false, false
+	}
+}
+
+func dispatchSub(cur *State, token string, w http.ResponseWriter, r *http.Request) bool {
+	proto, clash, ok := parseSubPath(token, r.URL.Path)
+	if !ok {
+		return false
+	}
+	var body string
+	if clash {
+		body, ok = subClashProto(cur, proto)
+	} else {
+		body, ok = subV2rayProto(cur, proto)
+	}
+	if !ok {
+		return false
+	}
+	h := w.Header()
+	h.Set("Content-Type", "text/plain; charset=utf-8")
+	h.Set("Cache-Control", "no-store")
+	h.Set("Profile-Update-Interval", "6")
+	if clash {
+		fname := "dun"
+		if proto != "" {
+			fname = "dun-" + proto
+		}
+		h.Set("Content-Disposition", "attachment; filename*=UTF-8''"+fname)
+	}
+	io.WriteString(w, body)
+	return true
+}
+
+// handleSubRoute 匹配订阅路径并现读状态输出；未匹配或协议未安装时返回 false 交给伪装站
+func handleSubRoute(token string, w http.ResponseWriter, r *http.Request) bool {
+	if _, _, ok := parseSubPath(token, r.URL.Path); !ok {
+		return false
+	}
+	return dispatchSub(loadState(), token, w, r)
+}
+
+type subProtoEntry struct {
+	key      string
+	title    string
+	subLabel string
+	hasClash bool
+}
+
+func installedSubEntries(st *State) ([]subProtoEntry, int) {
+	if st == nil {
+		return nil, 0
+	}
+	var entries []subProtoEntry
+	mainCount := 0
+	if st.Reality != nil && st.TLS != nil {
+		entries = append(entries, subProtoEntry{"reality", "Reality", "通用 (v2rayN/小火箭/Sub-Store)", true})
+		mainCount++
+	}
+	if st.AnyTLS != nil && st.TLS != nil {
+		entries = append(entries, subProtoEntry{"anytls", "AnyTLS", "通用 (v2rayN/小火箭/Sub-Store)", true})
+		mainCount++
+	}
+	if st.WS != nil {
+		entries = append(entries, subProtoEntry{"ws", "CF WS（含优选地址）", "通用 (v2rayN/小火箭/Sub-Store)", true})
+		mainCount++
+	}
+	if st.Hy2 != nil && st.TLS != nil {
+		entries = append(entries, subProtoEntry{"hy2", "Hysteria2", "通用 (v2rayN/小火箭/Sub-Store)", true})
+		mainCount++
+	}
+	if st.SS2022 != nil {
+		entries = append(entries, subProtoEntry{"ss2022", "Shadowsocks 2022（纯落地，仅通用节点，不提供 Clash，不进总订阅）", "通用 (Sub-Store 配合中转使用)", false})
+	}
+	return entries, mainCount
+}
+
+// appendSubLinks 按已安装协议分别输出独立订阅链接；未启用 HTTPS 订阅服务时不输出
+func appendSubLinks(st *State, b *strings.Builder, qrs *[]string) {
+	base := subBase(st)
+	if base == "" {
+		return
+	}
+	entries, mainCount := installedSubEntries(st)
+	for _, e := range entries {
+		subURL := base + "/sub/" + e.key
+		fmt.Fprintf(b, "【订阅 · %s】\n", e.title)
+		fmt.Fprintf(b, "  %s: %s\n", e.subLabel, subURL)
+		if e.hasClash {
+			fmt.Fprintf(b, "  Clash / mihomo: %s/clash/%s\n", base, e.key)
+		}
+		b.WriteString("\n")
+		if qrs != nil {
+			*qrs = append(*qrs, subURL)
+		}
+	}
+	if mainCount >= 2 {
+		b.WriteString("【聚合订阅 · 全部主协议（不含 SS-2022）】\n")
+		fmt.Fprintf(b, "  通用: %s/sub\n", base)
+		fmt.Fprintf(b, "  Clash / mihomo: %s/clash\n\n", base)
+	}
+}
+
+func printMovedSubLinks(st *State) {
+	base := subBase(st)
+	if base == "" {
+		return
+	}
+	entries, mainCount := installedSubEntries(st)
+	for _, e := range entries {
+		fmt.Printf("  %s/sub/%s\n", base, e.key)
+		if e.hasClash {
+			fmt.Printf("  %s/clash/%s\n", base, e.key)
+		}
+	}
+	if mainCount >= 2 {
+		fmt.Printf("  %s/sub （全部主协议）\n", base)
+		fmt.Printf("  %s/clash （全部主协议）\n", base)
+	}
 }
 
 // appendDirectLinks 输出 Reality / AnyTLS / Hy2 单栈或双栈链接文本与二维码列表
@@ -678,7 +924,7 @@ func appendSS2022Links(st *State, base string, b *strings.Builder, qrs *[]string
 	if st.SS2022 == nil {
 		return
 	}
-	b.WriteString(fmt.Sprintf("【Shadowsocks 2022】纯落地使用，不进订阅，不建议直接过墙（%s，端口 %d）\n", st.SS2022.Method, st.SS2022.PubPort))
+	b.WriteString(fmt.Sprintf("【Shadowsocks 2022】纯落地使用，不进总订阅，不建议直接过墙（%s，端口 %d）\n", st.SS2022.Method, st.SS2022.PubPort))
 	for _, tg := range nodeTargets(st) {
 		l := linkSS2022At(st, tg.addr, base+"-SS2022"+tg.suffix)
 		b.WriteString(l + "\n")

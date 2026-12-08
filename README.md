@@ -1,7 +1,8 @@
 # dun 盾（AdoreYL Fork 定制版）
 
-> 本仓库基于 [byJoey/dun](https://github.com/byJoey/dun) 二次开发，在保留上游全部防封特性与自动升级架构的基础上，新增 4 项实用能力：
-> - **Shadowsocks 2022 纯落地协议**（菜单 `22` / `dun install ss2022`）：不强绑域名、**不进入 `/sub` 与 `/clash` 订阅**，仅输出单节点 `ss://` 链接与二维码，避免直连误连，同时共享屏蔽 BT、屏蔽内网与 WARP 服务端分流。
+> 本仓库基于 [byJoey/dun](https://github.com/byJoey/dun) 二次开发，在保留上游全部防封特性与自动升级架构的基础上，新增 5 项实用能力：
+> - **分协议独立订阅**：按已安装协议分别生成独立订阅链接（`…/sub/<协议>` 与 `…/clash/<协议>`），装几个协议给几组订阅；同时兼容原聚合订阅 `…/sub` 与 `…/clash`。未安装协议的订阅路径直接回退伪装站，不暴露存在性。
+> - **Shadowsocks 2022 纯落地协议**（菜单 `22` / `dun install ss2022`）：不强绑域名、**绝不进入总订阅 `/sub`、`/clash` 且不提供 `/clash/ss2022`**（避免 Clash `url-test` 直连测速落地端口）；若本机已启用 HTTPS 订阅服务（安装了 Reality 或 CF WS），额外提供纯节点列表 `…/sub/ss2022` 供 Sub-Store 配合中转使用；纯落地单装机器仍仅输出单节点 `ss://` 链接与二维码。
 > - **自定义节点名称**（菜单 `23` / `dun name <名称>`）：订阅与链接实时生效，方便多机聚合进 Sub-Store 不重名。
 > - **Hysteria2 自定义端口跳跃范围**（菜单 `5` / `10`）：保留随机默认值，支持手动输入 `起-止`（如 `20000-20500`）或填 `0` 走单端口。
 > - **智能检测 IPv4 / IPv6 与双栈双节点模式**（菜单 `24` / `dun ipmode`）：单栈自动匹配，双栈可选「双栈独立节点（IPv4 + IPv6）」——服务端单端口共用，客户端拆出独立 `-v6` 节点，IPv4 遇特殊时期受阻时可秒切 IPv6。
@@ -62,10 +63,18 @@ dun uninstall            # 全部卸载
 
 ## 订阅
 
-装完会给两个订阅地址，三个协议的节点都在里面：
+装完后会按你实际安装的协议**分别生成独立订阅地址**（装 1 种协议只给 1 组订阅，装多种就各自分开，方便 Sub-Store 或客户端按协议分类管理）：
 
-- `…/sub`：v2rayN、Shadowrocket、NekoBox 用
-- `…/clash`：Clash Verge、FlClash 这类 mihomo 客户端用，自带「自动选择」分组
+| 协议 | 通用订阅（v2rayN / Shadowrocket / Sub-Store） | Clash / mihomo 订阅 | 说明 |
+|---|---|---|---|
+| Reality | `…/sub/reality` | `…/clash/reality` | 双栈模式自动含 `Reality` 与 `Reality-v6` |
+| AnyTLS | `…/sub/anytls` | `…/clash/anytls` | 双栈模式自动含 `AnyTLS` 与 `AnyTLS-v6` |
+| CF WS | `…/sub/ws` | `…/clash/ws` | 含原始 CF WS 与全部优选地址 |
+| Hysteria2 | `…/sub/hy2` | `…/clash/hy2` | 双栈模式自动含 `Hy2` 与 `Hy2-v6` |
+| Shadowsocks 2022 | `…/sub/ss2022` | 无（刻意不提供） | 纯节点 Base64，供 Sub-Store 搭配中转使用；禁止 Clash 直连测速 |
+| 全部主协议聚合（兼容） | `…/sub` | `…/clash` | 含以上主协议，**始终不含 SS-2022** |
+
+未安装某协议时，访问对应的分协议路径会直接返回伪装站页面，不暴露节点存在性。纯落地小鸡如果只装了 SS-2022（未装 Reality / CF WS，没有 HTTPS 订阅服务），不会启动明文订阅服务，仅输出单节点 `ss://` 链接与二维码。
 
 没装 CF WS 的话，订阅走 Reality 的端口，在菜单里改了 Reality 端口，订阅地址会跟着变，dun 会把新地址打出来，客户端里要删掉旧订阅重新导入。装了 CF WS 的话，订阅走 CF WS 的域名，不跟端口走，VPS 的 IP 被墙了也能更新。订阅里除了原始的 CF WS 节点，还会带上一批优选地址：
 
@@ -226,7 +235,7 @@ dun route rm 2
 | 18 | 更换 Cloudflare 凭据或域名，换了账号节点会跟着搬到新域名 |
 | 20 | 全部卸载 |
 | 21 | 出站分流：WARP、导入落地代理、分流规则、其他流量走哪、测出口 |
-| 22 | 安装 Shadowsocks 2022（纯落地模式，不进订阅，无需域名） |
+| 22 | 安装 Shadowsocks 2022（纯落地模式，不进总订阅，无需域名） |
 | 23 | 设置自定义节点名称（订阅与链接实时生效） |
 | 24 | 设置 IP 模式（仅 IPv4 / 仅 IPv6 / 双栈独立节点） |
 

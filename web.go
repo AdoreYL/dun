@@ -117,10 +117,6 @@ func siteHandler(st *State, ws bool) http.Handler {
 			ErrorLog:      quietLog,
 		}
 	}
-	subV, subC := "", ""
-	if st.Token != "" {
-		subV, subC = "/"+st.Token+"/sub", "/"+st.Token+"/clash"
-	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// CF WS 的回源端口只回应 Cloudflare，别人直连就当没开过：直接断开，不回任何内容
 		if ws {
@@ -140,29 +136,11 @@ func siteHandler(st *State, ws bool) http.Handler {
 		switch {
 		case ws && p == st.WS.Path:
 			wsProxy.ServeHTTP(w, r)
-		case subV != "" && p == subV:
-			serveSub(w, false)
-		case subC != "" && p == subC:
-			serveSub(w, true)
+		case handleSubRoute(st.Token, w, r):
 		default:
 			dis.ServeHTTP(w, r)
 		}
 	})
-}
-
-// 每次请求现读状态，改了优选设置不用重启
-func serveSub(w http.ResponseWriter, clash bool) {
-	st := loadState()
-	h := w.Header()
-	h.Set("Content-Type", "text/plain; charset=utf-8")
-	h.Set("Cache-Control", "no-store")
-	h.Set("Profile-Update-Interval", "6")
-	if clash {
-		h.Set("Content-Disposition", "attachment; filename*=UTF-8''dun")
-		io.WriteString(w, subClash(st))
-		return
-	}
-	io.WriteString(w, subV2ray(st))
 }
 
 func serve() {

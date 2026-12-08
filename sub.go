@@ -293,21 +293,21 @@ type node struct {
 
 func q(s string) string { return strconv.Quote(s) }
 
-func buildNodes(st *State) []node {
+func buildWSNodes(st *State, base string) []node {
+	if st == nil || st.WS == nil {
+		return nil
+	}
 	var ns []node
-	base := nodeNameOf(st)
-	ns = append(ns, buildDirectNodes(st, base)...)
-	if st.WS != nil {
-		w := st.WS
-		addrs := append([]CFAddr{{Addr: w.Host, Port: 443, Name: base + "-CF-WS"}}, cfAddrs(st)...)
-		seen := map[string]int{}
-		for _, a := range addrs {
-			a.Name = strings.NewReplacer(`"`, "", `\`, "").Replace(a.Name)
-			seen[a.Name]++
-			if c := seen[a.Name]; c > 1 {
-				a.Name = fmt.Sprintf("%s-%d", a.Name, c)
-			}
-			ns = append(ns, node{a.Name, linkWS(st, a), fmt.Sprintf(`  - name: %s
+	w := st.WS
+	addrs := append([]CFAddr{{Addr: w.Host, Port: 443, Name: base + "-CF-WS"}}, cfAddrs(st)...)
+	seen := map[string]int{}
+	for _, a := range addrs {
+		a.Name = strings.NewReplacer(`"`, "", `\`, "").Replace(a.Name)
+		seen[a.Name]++
+		if c := seen[a.Name]; c > 1 {
+			a.Name = fmt.Sprintf("%s-%d", a.Name, c)
+		}
+		ns = append(ns, node{a.Name, linkWS(st, a), fmt.Sprintf(`  - name: %s
     type: vless
     server: %s
     port: %d
@@ -322,9 +322,13 @@ func buildNodes(st *State) []node {
       headers:
         Host: %s
 `, q(a.Name), q(a.Addr), a.Port, w.UUID, w.Host, q(w.Path), w.Host)})
-		}
 	}
 	return ns
+}
+
+func buildNodes(st *State) []node {
+	base := nodeNameOf(st)
+	return append(buildDirectNodes(st, base), buildWSNodes(st, base)...)
 }
 
 func subV2ray(st *State) string {
@@ -439,8 +443,7 @@ const clashRules = `rules:
   - MATCH,漏网之鱼
 `
 
-func subClash(st *State) string {
-	ns := buildNodes(st)
+func renderClash(ns []node) string {
 	var b strings.Builder
 	b.WriteString(clashHead)
 	b.WriteString("proxies:\n")
@@ -460,6 +463,10 @@ func subClash(st *State) string {
 	b.WriteString("  - name: 广告拦截\n    type: select\n    proxies: [REJECT, DIRECT]\n\n")
 	b.WriteString(clashRules)
 	return b.String()
+}
+
+func subClash(st *State) string {
+	return renderClash(buildNodes(st))
 }
 
 func subBase(st *State) string {

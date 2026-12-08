@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"encoding/base64"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -382,5 +383,277 @@ func TestDualStackDNSAndCleanup(t *testing.T) {
 	}
 	if got := f.names("za"); len(got) != 0 {
 		t.Fatalf("第二条创建失败后第一条未回滚: %v", got)
+	}
+}
+
+func TestPerProtoSubscriptions(t *testing.T) {
+	st := &State{
+		IP4:      "203.0.113.5",
+		IP6:      "2001:db8::5",
+		IPMode:   ipModeDual,
+		NodeName: "SG-OCI",
+		Token:    "tok123",
+		TLS:      &TLSHost{Host: "n1.m1.example.com"},
+		Reality:  &Reality{Port: 443, PubPort: 443, Fallback: 20443, UUID: "uuid-r", PrivateKey: "priv", PublicKey: "pub", ShortID: "ab12"},
+		AnyTLS:   &AnyTLS{Port: 28101, PubPort: 28101, Password: "pw1"},
+		Hy2:      &Hy2{Port: 28202, PubPort: 28202, Password: "pw2", Obfs: "ob1", MinPkt: 400, MaxPkt: 900, CMinPkt: 400, CMaxPkt: 900, HopStart: 20000, HopEnd: 20500, HopSec: 20},
+		WS:       &WS{Host: "w1.m1.example.com", Port: 28303, PubPort: 28303, Inner: 28304, UUID: "uuid-w", Path: "/ws123"},
+		SS2022:   &SS2022{Port: 28388, PubPort: 28388, Method: "2022-blake3-aes-128-gcm", Password: ss2022Key("2022-blake3-aes-128-gcm")},
+		CFIP:     CFIPOpt{NoWetest: true, NoDomains: true},
+	}
+
+	cases := []struct {
+		proto     string
+		wantLines int
+		prefix    string
+		wantNames []string
+		forbid    []string
+	}{
+		{
+			proto:     "reality",
+			wantLines: 2,
+			prefix:    "vless://",
+			wantNames: []string{"SG-OCI-Reality", "SG-OCI-Reality-v6"},
+			forbid:    []string{"AnyTLS", "Hy2", "CF-WS", "SS2022"},
+		},
+		{
+			proto:     "anytls",
+			wantLines: 2,
+			prefix:    "anytls://",
+			wantNames: []string{"SG-OCI-AnyTLS", "SG-OCI-AnyTLS-v6"},
+			forbid:    []string{"Reality", "Hy2", "CF-WS", "SS2022"},
+		},
+		{
+			proto:     "hy2",
+			wantLines: 2,
+			prefix:    "hysteria2://",
+			wantNames: []string{"SG-OCI-Hy2", "SG-OCI-Hy2-v6"},
+			forbid:    []string{"Reality", "AnyTLS", "CF-WS", "SS2022"},
+		},
+		{
+			proto:     "ws",
+			wantLines: 1,
+			prefix:    "vless://",
+			wantNames: []string{"SG-OCI-CF-WS"},
+			forbid:    []string{"Reality", "AnyTLS", "Hy2", "SS2022"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.proto, func(t *testing.T) {
+			enc, ok := subV2rayProto(st, tc.proto)
+			if !ok || enc == "" {
+				t.Fatalf("subV2rayProto(%q) 失败: ok=%v", tc.proto, ok)
+			}
+			rawBytes, err := base64.StdEncoding.DecodeString(enc)
+			if err != nil {
+				t.Fatalf("subV2rayProto(%q) Base64 解码失败: %v", tc.proto, err)
+			}
+			raw := string(rawBytes)
+			lines := strings.Split(strings.TrimSpace(raw), "\n")
+			if len(lines) != tc.wantLines {
+				t.Fatalf("subV2rayProto(%q) 行数 = %d，预期 %d:\n%s", tc.proto, len(lines), tc.wantLines, raw)
+			}
+			for _, l := range lines {
+				if !strings.HasPrefix(l, tc.prefix) {
+					t.Fatalf("subV2rayProto(%q) 协议前缀异常: %s", tc.proto, l)
+				}
+			}
+			for _, w := range tc.wantNames {
+				if !strings.Contains(raw, "#"+w) {
+					t.Fatalf("subV2rayProto(%q) 缺少节点 %s:\n%s", tc.proto, w, raw)
+				}
+			}
+			for _, f := range tc.forbid {
+				if strings.Contains(raw, f) {
+					t.Fatalf("subV2rayProto(%q) 不应包含 %s:\n%s", tc.proto, f, raw)
+				}
+			}
+
+			clash, ok := subClashProto(st, tc.proto)
+			if !ok || clash == "" {
+				t.Fatalf("subClashProto(%q) 失败: ok=%v", tc.proto, ok)
+			}
+			for _, w := range tc.wantNames {
+				if !strings.Contains(clash, q(w)) {
+					t.Fatalf("subClashProto(%q) 缺少节点 %s:\n%s", tc.proto, w, clash)
+				}
+			}
+			for _, f := range tc.forbid {
+				if strings.Contains(clash, f) {
+					t.Fatalf("subClashProto(%q) 不应包含 %s:\n%s", tc.proto, f, clash)
+				}
+			}
+		})
+	}
+
+	// SS-2022 仅提供 /sub/ss2022（Base64），严禁提供 /clash/ss2022
+	ssEnc, ok := subV2rayProto(st, "ss2022")
+	if !ok || ssEnc == "" {
+		t.Fatalf("subV2rayProto(ss2022) 应成功")
+	}
+	ssRaw, err := base64.StdEncoding.DecodeString(ssEnc)
+	if err != nil {
+		t.Fatalf("subV2rayProto(ss2022) Base64 解码失败: %v", err)
+	}
+	outs, errs := parseOutbounds(string(ssRaw))
+	if len(errs) > 0 || len(outs) != 2 {
+		t.Fatalf("subV2rayProto(ss2022) 解析失败: outs=%d errs=%v", len(outs), errs)
+	}
+	if outs[0].Name != "SG-OCI-SS2022" || outs[0].Config["server"] != "203.0.113.5" ||
+		outs[1].Name != "SG-OCI-SS2022-v6" || outs[1].Config["server"] != "2001:db8::5" {
+		t.Fatalf("subV2rayProto(ss2022) 节点异常: %+v %+v", outs[0], outs[1])
+	}
+	if _, ok := subClashProto(st, "ss2022"); ok {
+		t.Fatal("subClashProto(ss2022) 必须返回 false，严禁开放 Clash 测速订阅")
+	}
+
+	// 聚合订阅仍排除 SS-2022
+	allSub, ok := subV2rayProto(st, "")
+	if !ok {
+		t.Fatal("聚合 /sub 应兼容可用")
+	}
+	allRaw, _ := base64.StdEncoding.DecodeString(allSub)
+	if strings.Contains(string(allRaw), "SS2022") || strings.Contains(string(allRaw), "28388") {
+		t.Fatalf("聚合 /sub 不应包含 SS-2022:\n%s", string(allRaw))
+	}
+	allClash, ok := subClashProto(st, "")
+	if !ok || strings.Contains(allClash, "shadowsocks") || strings.Contains(allClash, "SS2022") {
+		t.Fatalf("聚合 /clash 异常或泄露了 SS-2022")
+	}
+
+	// 未安装协议应返回 false
+	onlyR := &State{
+		IP4:      "203.0.113.5",
+		NodeName: "SG-OCI",
+		Token:    "tok123",
+		TLS:      &TLSHost{Host: "n1.m1.example.com"},
+		Reality:  st.Reality,
+	}
+	for _, p := range []string{"anytls", "hy2", "ws", "ss2022", "unknown"} {
+		if _, ok := subV2rayProto(onlyR, p); ok {
+			t.Fatalf("未安装 %q 时 subV2rayProto 应返回 false", p)
+		}
+		if _, ok := subClashProto(onlyR, p); ok {
+			t.Fatalf("未安装 %q 时 subClashProto 应返回 false", p)
+		}
+	}
+}
+
+func TestDispatchSubRoutes(t *testing.T) {
+	st := &State{
+		IP4:      "203.0.113.5",
+		NodeName: "TW",
+		Token:    "secret99",
+		TLS:      &TLSHost{Host: "tw.x.example.com"},
+		Reality:  &Reality{Port: 443, PubPort: 443, Fallback: 20443, UUID: "uuid-r", PrivateKey: "priv", PublicKey: "pub", ShortID: "ab12"},
+		SS2022:   &SS2022{Port: 28388, PubPort: 28388, Method: "2022-blake3-aes-128-gcm", Password: ss2022Key("2022-blake3-aes-128-gcm")},
+	}
+
+	check := func(path string, wantHandled bool, wantDisposition string) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		got := dispatchSub(st, st.Token, rec, req)
+		if got != wantHandled {
+			t.Fatalf("dispatchSub(%q) = %v，预期 %v", path, got, wantHandled)
+		}
+		if !wantHandled {
+			return
+		}
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%q HTTP 状态码 = %d，预期 200", path, rec.Code)
+		}
+		if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/plain") {
+			t.Fatalf("%q Content-Type = %q", path, ct)
+		}
+		if wantDisposition != "" {
+			if cd := rec.Header().Get("Content-Disposition"); cd != wantDisposition {
+				t.Fatalf("%q Content-Disposition = %q，预期 %q", path, cd, wantDisposition)
+			}
+		}
+	}
+
+	check("/secret99/sub", true, "")
+	check("/secret99/clash", true, "attachment; filename*=UTF-8''dun")
+	check("/secret99/sub/reality", true, "")
+	check("/secret99/clash/reality", true, "attachment; filename*=UTF-8''dun-reality")
+	check("/secret99/sub/ss2022", true, "")
+
+	// 禁止 / 未安装 / 错误路径均必须回退伪装站（返回 false）
+	check("/secret99/clash/ss2022", false, "")
+	check("/secret99/sub/anytls", false, "")
+	check("/secret99/clash/anytls", false, "")
+	check("/secret99/sub/hy2", false, "")
+	check("/secret99/sub/ws", false, "")
+	check("/secret99/sub/unknown", false, "")
+	check("/secret99/sub/reality/", false, "")
+	check("/wrongtok/sub/reality", false, "")
+	check("/", false, "")
+}
+
+func TestAppendSubLinks(t *testing.T) {
+	// 1) 仅安装 1 种协议（Reality）：只输出 1 组独立订阅，不额外打印聚合订阅
+	st1 := &State{
+		IP4:     "203.0.113.5",
+		Token:   "tok1",
+		TLS:     &TLSHost{Host: "n1.example.com"},
+		Reality: &Reality{Port: 443, PubPort: 443, UUID: "u", PublicKey: "p", ShortID: "s"},
+	}
+	var b1 strings.Builder
+	var q1 []string
+	appendSubLinks(st1, &b1, &q1)
+	out1 := b1.String()
+	if !strings.Contains(out1, "/tok1/sub/reality") || !strings.Contains(out1, "/tok1/clash/reality") {
+		t.Fatalf("单协议缺少 Reality 独立订阅:\n%s", out1)
+	}
+	if strings.Contains(out1, "聚合订阅") || strings.Contains(out1, "/sub/anytls") || strings.Contains(out1, "/sub/ss2022") {
+		t.Fatalf("单协议不应输出聚合订阅或未装协议:\n%s", out1)
+	}
+	if len(q1) != 1 || !strings.HasSuffix(q1[0], "/tok1/sub/reality") {
+		t.Fatalf("单协议二维码列表异常: %v", q1)
+	}
+
+	// 2) 安装 Reality + AnyTLS + SS2022：各自分开，SS2022 仅输出 /sub/ss2022，且带聚合兼容提示
+	st3 := &State{
+		IP4:     "203.0.113.5",
+		Token:   "tok3",
+		TLS:     &TLSHost{Host: "n3.example.com"},
+		Reality: st1.Reality,
+		AnyTLS:  &AnyTLS{Port: 18201, PubPort: 18201, Password: "pw"},
+		SS2022:  &SS2022{Port: 18211, PubPort: 18211, Method: "2022-blake3-aes-128-gcm", Password: ss2022Key("2022-blake3-aes-128-gcm")},
+	}
+	var b3 strings.Builder
+	var q3 []string
+	appendSubLinks(st3, &b3, &q3)
+	out3 := b3.String()
+	for _, want := range []string{
+		"/tok3/sub/reality", "/tok3/clash/reality",
+		"/tok3/sub/anytls", "/tok3/clash/anytls",
+		"/tok3/sub/ss2022",
+		"聚合订阅", "/tok3/sub\n", "/tok3/clash\n",
+	} {
+		if !strings.Contains(out3, want) {
+			t.Fatalf("多协议输出缺少 %q:\n%s", want, out3)
+		}
+	}
+	if strings.Contains(out3, "/clash/ss2022") {
+		t.Fatalf("输出绝不应出现 /clash/ss2022:\n%s", out3)
+	}
+	if len(q3) != 3 {
+		t.Fatalf("3 协议应生成 3 个订阅二维码，实际 %d: %v", len(q3), q3)
+	}
+
+	// 3) 纯落地仅装 SS2022（无域名/HTTPS 订阅服务）：不输出任何订阅链接
+	stSSOnly := &State{
+		IP4:    "203.0.113.5",
+		Token:  "tokss",
+		SS2022: st3.SS2022,
+	}
+	var bSS strings.Builder
+	var qSS []string
+	appendSubLinks(stSSOnly, &bSS, &qSS)
+	if bSS.Len() != 0 || len(qSS) != 0 {
+		t.Fatalf("纯落地无 HTTPS 订阅服务时不应输出订阅链接: %q %v", bSS.String(), qSS)
 	}
 }

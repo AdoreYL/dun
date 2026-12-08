@@ -58,11 +58,7 @@ func showLinks(st *State) {
 	}
 	var b strings.Builder
 	var qrs []string
-	if base := subBase(st); base != "" {
-		b.WriteString("【订阅】v2rayN / Shadowrocket / NekoBox / 小火箭\n" + base + "/sub\n\n")
-		b.WriteString("【订阅】Clash Verge / FlClash / mihomo\n" + base + "/clash\n\n")
-		qrs = append(qrs, base+"/sub")
-	}
+	appendSubLinks(st, &b, &qrs)
 	base := nodeNameOf(st)
 	appendDirectLinks(st, base, &b, &qrs)
 	appendSS2022Links(st, base, &b, &qrs)
@@ -94,7 +90,7 @@ func showMihomo(st *State) {
 		return
 	}
 	if len(buildNodes(st)) == 0 {
-		warn("当前没有可进订阅的节点（SS-2022 不进订阅，请用 dun links 查看单节点链接）")
+		warn("当前没有可进 Clash 的节点（SS-2022 不提供 Clash 配置，请用 dun links 查看链接）")
 		return
 	}
 	if base := subBase(st); base != "" {
@@ -172,8 +168,7 @@ func subMoved(st *State, old string) bool {
 		return false
 	}
 	warn("订阅地址变了，客户端里的旧订阅更新不了，要删掉重新导入：")
-	fmt.Println("  " + now + "/sub")
-	fmt.Println("  " + now + "/clash")
+	printMovedSubLinks(st)
 	if st.WS == nil {
 		info("没装 CF WS 时订阅走 Reality 的端口，以后再改 Reality 端口还会变；装上 CF WS 后订阅走 CF 域名，不跟端口走")
 	}
@@ -374,7 +369,8 @@ func cfipMenu(st *State) {
 		case 7:
 			st.Token = randLabel(16)
 			applyAll(st)
-			ok("新订阅地址：%s/sub", subBase(st))
+			ok("订阅地址已重置（旧订阅失效）：")
+			printMovedSubLinks(st)
 		}
 	}
 }
@@ -527,7 +523,7 @@ func statusLine(st *State) {
 	fmt.Printf("  Hysteria2: %s\n", p(st.Hy2 != nil, h))
 	ss := ""
 	if st.SS2022 != nil {
-		ss = fmt.Sprintf("端口 %d（%s，不进订阅）", st.SS2022.Port, st.SS2022.Method)
+		ss = fmt.Sprintf("端口 %d（%s，不进总订阅）", st.SS2022.Port, st.SS2022.Method)
 	}
 	fmt.Printf("  Shadowsocks 2022: %s\n", p(st.SS2022 != nil, ss))
 	if st.NodeName != "" {
@@ -591,7 +587,7 @@ func menu(st *State) {
  20. 全部卸载
 ────────────────────────────────────────────
  21. 出站分流：WARP、落地代理
- 22. 安装 Shadowsocks 2022（纯落地，不进订阅）
+ 22. 安装 Shadowsocks 2022（纯落地，不进总订阅）
  23. 设置自定义节点名称
  24. 设置 IP 模式（仅 IPv4 / 仅 IPv6 / 双栈）
   0. 退出
