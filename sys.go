@@ -338,6 +338,23 @@ func (s *State) usedPorts(skip string) map[int]string {
 	return m
 }
 
+func (s *State) udpPortBusy(p int, skip string) bool {
+	if s.Hy2 != nil && skip != "hy2" {
+		if p == s.Hy2.Port || (s.Hy2.HopStart > 0 && p >= s.Hy2.HopStart && p <= s.Hy2.HopEnd) {
+			return true
+		}
+	}
+	if s.SS2022 != nil && skip != "ss2022" && p == s.SS2022.Port {
+		return true
+	}
+	for _, o := range s.Outbounds {
+		if lp := toInt(o.Config["listen_port"]); lp > 0 && p == lp {
+			return true
+		}
+	}
+	return false
+}
+
 func randPort(st *State, avoid ...int) int {
 	used := st.usedPorts("")
 	for _, a := range avoid {

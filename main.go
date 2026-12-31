@@ -21,6 +21,7 @@ func usage() {
   dun remove  <reality|anytls|ws|hy2|ss2022>
   dun name [名称|reset]        设置或恢复自定义节点名称
   dun ipmode [v4|v6|dual]      设置 IP 模式（仅 IPv4 / 仅 IPv6 / 双栈）
+  dun hy2bw [上行/下行|0]      设置 Hy2 带宽（填值启 Brutal，0 默认 BBR）
   dun links                    查看订阅和链接
   dun mihomo                   输出 mihomo / Clash 配置
   dun cfip                     立即刷新优选 IP
@@ -238,6 +239,8 @@ func main() {
 		setNodeNameCmd(st, args[1])
 	case "ipmode":
 		setIPModeCmd(st, args[1])
+	case "hy2bw":
+		setHy2BandwidthCmd(st, args[1])
 	case "uninstall":
 		uninstallAll(st)
 	case "warp":

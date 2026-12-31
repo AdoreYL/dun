@@ -408,8 +408,13 @@ func removeWS(st *State) {
 }
 
 // UDP 端口里找一段没人用的
-func freeUDPRange(width int) (int, int) {
+func freeUDPRange(st *State, width int, avoid ...int) (int, int) {
 	busy := map[int]bool{}
+	for _, p := range avoid {
+		if p > 0 {
+			busy[p] = true
+		}
+	}
 	for _, f := range []string{"/proc/net/udp", "/proc/net/udp6"} {
 		b, _ := os.ReadFile(f)
 		for i, line := range strings.Split(string(b), "\n") {
@@ -426,7 +431,9 @@ func freeUDPRange(width int) (int, int) {
 		a := 20000 + mrand.IntN(45000-width)
 		clash := false
 		for p := a; p < a+width && !clash; p++ {
-			clash = busy[p]
+			if busy[p] || (st != nil && st.udpPortBusy(p, "hy2")) {
+				clash = true
+			}
 		}
 		if !clash {
 			return a, a + width - 1
@@ -438,6 +445,10 @@ func freeUDPRange(width int) (int, int) {
 func askUDPPort(st *State, def int) int {
 	for {
 		p := askInt("Hysteria2 监听端口（UDP）", def, 1, 65535)
+		if st.udpPortBusy(p, "hy2") {
+			warn("UDP %d 已经分给本脚本的其他协议了", p)
+			continue
+		}
 		if o := udpOwner(p); o != "" && o != "ours" {
 			warn("UDP %d 被 %s 占用，换一个", p, o)
 			continue
@@ -446,10 +457,10 @@ func askUDPPort(st *State, def int) int {
 	}
 }
 
-func randUDPPort() int {
+func randUDPPort(st *State) int {
 	for i := 0; i < 100; i++ {
 		p := 20000 + mrand.IntN(40000)
-		if udpOwner(p) == "" {
+		if !st.udpPortBusy(p, "hy2") && udpOwner(p) == "" {
 			return p
 		}
 	}
@@ -467,13 +478,13 @@ func newHy2(port, pub int) *Hy2 {
 	return h
 }
 
-func setHy2Range(h *Hy2, mode string) {
-	if mode == portMapped {
+func setHy2Range(st *State, h *Hy2) {
+	if st.PortMode == portMapped {
 		h.HopStart, h.HopEnd = 0, 0
 		info("使用服务商分配的 UDP 端口，Hy2 走单端口")
 	} else if h.HopStart == 0 {
 		if hopUsable() {
-			h.HopStart, h.HopEnd = freeUDPRange(r2(2000, 6000))
+			h.HopStart, h.HopEnd = freeUDPRange(st, r2(2000, 6000), h.Port)
 		} else {
 			warn("这台机器加不了 iptables 的端口转发规则，Hy2 走单端口")
 		}
@@ -513,10 +524,11 @@ func installHy2(st *State) {
 	hr()
 	info("安装 Hysteria2：gecko 混淆 + 端口跳跃，参数每台机器随机")
 	ensureIPMode(st)
-	port := askUDPPort(st, randUDPPort())
+	port := askUDPPort(st, randUDPPort(st))
 	pub := askPubPort(st, port)
 	h := newHy2(port, pub)
-	askHy2Range(h, st.PortMode)
+	askHy2Range(st, h)
+	askHy2Bandwidth(h)
 	tlsHostEnsure(st)
 	st.Hy2 = h
 	fwOpenProto(fmt.Sprint(port), "udp")
@@ -528,6 +540,9 @@ func installHy2(st *State) {
 	info("%s", hy2ClientHint)
 	if h.HopStart > 0 {
 		ok("端口跳跃：UDP %d-%d 都转到 %d", h.HopStart, h.HopEnd, port)
+	}
+	if h.UpMbps > 0 && h.DownMbps > 0 {
+		ok("拥塞控制：Brutal（客户端上行 %d / 下行 %d Mbps；Clash 订阅已同步）", h.UpMbps, h.DownMbps)
 	}
 	info("甲骨文、谷歌云、AWS 这类机器，云后台的安全组要放行 UDP")
 }

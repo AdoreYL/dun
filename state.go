@@ -79,6 +79,8 @@ type Hy2 struct {
 	HopStart int    `json:"hop_start,omitempty"`
 	HopEnd   int    `json:"hop_end,omitempty"`
 	HopSec   int    `json:"hop_sec"`
+	UpMbps   int    `json:"up_mbps,omitempty"`   // 客户端上行（Mbps），0 = 默认 BBR
+	DownMbps int    `json:"down_mbps,omitempty"` // 客户端下行（Mbps），0 = 默认 BBR
 }
 
 type WS struct {

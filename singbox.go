@@ -135,6 +135,11 @@ func sbConfig(st *State) (map[string]any, int) {
 		}
 		in["obfs"] = map[string]any{"type": "gecko", "password": h.Obfs,
 			"min_packet_size": h.MinPkt, "max_packet_size": h.MaxPkt}
+		if h.UpMbps > 0 && h.DownMbps > 0 {
+			// 服务端上传对应客户端下载，服务端下载对应客户端上传
+			in["up_mbps"] = h.DownMbps
+			in["down_mbps"] = h.UpMbps
+		}
 		inb = append(inb, in)
 	}
 	if w := st.WS; w != nil {

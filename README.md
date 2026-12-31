@@ -55,6 +55,7 @@ dun
 dun install reality      # 只装一个，reality / anytls / ws / all / hy2 / ss2022
 dun name SG-OCI          # 设置自定义节点名称（dun name reset 恢复主机名）
 dun ipmode dual          # 切换 IP 模式：v4 / v6 / dual（双栈）
+dun hy2bw 30/200         # 设置 Hy2 客户端上/下行 Mbps 启用 Brutal（填 0 恢复 BBR）
 dun links                # 再看一遍订阅和链接
 dun log                  # 看日志
 dun syncip               # 机器换了 IP 以后同步解析

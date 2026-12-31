@@ -74,6 +74,39 @@ func linkSS2022At(st *State, addr, name string) string {
 	return fmt.Sprintf("ss://%s@%s#%s", cred, hostPort(strings.Trim(addr, "[]"), s.PubPort), frag(name))
 }
 
+func randSS2022Port(st *State) int {
+	used := st.usedPorts("ss2022")
+	for i := 0; i < 100; i++ {
+		p := r2(20000, 59999)
+		if _, u := used[p]; !u && !st.udpPortBusy(p, "ss2022") && portOwner(p) == "" && udpOwner(p) == "" {
+			return p
+		}
+	}
+	die("找不到空闲端口")
+	return 0
+}
+
+func askSS2022Port(st *State, def int) int {
+	used := st.usedPorts("ss2022")
+	current, _ := curPorts(st, "ss2022")
+	for {
+		p := askInt("SS-2022 监听端口（TCP+UDP）", def, 1, 65535)
+		if _, u := used[p]; u || st.udpPortBusy(p, "ss2022") {
+			warn("%d 已经分给本脚本的其他协议了", p)
+			continue
+		}
+		if o := portOwner(p); o != "" && o != "ours" && p != current {
+			warn("TCP %d 被 %s 占用，换一个", p, o)
+			continue
+		}
+		if o := udpOwner(p); o != "" && o != "ours" && p != current {
+			warn("UDP %d 被 %s 占用，换一个", p, o)
+			continue
+		}
+		return p
+	}
+}
+
 func installSS2022(st *State) {
 	if st.SS2022 != nil {
 		warn("Shadowsocks 2022 已经装过了，改端口、换密钥走管理菜单")
@@ -95,7 +128,7 @@ func installSS2022(st *State) {
 		return
 	}
 	method := ss2022Methods[idx].method
-	port := askPort(st, "SS-2022 监听端口（TCP+UDP）", randPort(st), "ss2022")
+	port := askSS2022Port(st, randSS2022Port(st))
 	pub := askPubPort(st, port)
 	st.SS2022 = &SS2022{
 		Port:     port,
@@ -206,9 +239,9 @@ func parsePortRange(raw string, mainPort int) (int, int, error) {
 	return start, end, nil
 }
 
-func freeUDPRangeAvoid(width, avoid int) (int, int) {
+func freeUDPRangeAvoid(st *State, width, avoid int) (int, int) {
 	for i := 0; i < 20; i++ {
-		a, b := freeUDPRange(width)
+		a, b := freeUDPRange(st, width, avoid)
 		if a == 0 {
 			return 0, 0
 		}
@@ -220,7 +253,11 @@ func freeUDPRangeAvoid(width, avoid int) (int, int) {
 }
 
 // askHy2Range 交互设置 Hy2 端口跳跃范围，保留随机范围作默认值
-func askHy2Range(h *Hy2, mode string) {
+func askHy2Range(st *State, h *Hy2) {
+	mode := ""
+	if st != nil {
+		mode = st.PortMode
+	}
 	if mode == portMapped {
 		h.HopStart, h.HopEnd = 0, 0
 		info("使用服务商分配的 UDP 端口，Hy2 走单端口")
@@ -233,7 +270,7 @@ func askHy2Range(h *Hy2, mode string) {
 	}
 	defStart, defEnd := h.HopStart, h.HopEnd
 	if defStart <= 0 || defEnd <= defStart || (h.Port >= defStart && h.Port <= defEnd) {
-		defStart, defEnd = freeUDPRangeAvoid(r2(2000, 6000), h.Port)
+		defStart, defEnd = freeUDPRangeAvoid(st, r2(2000, 6000), h.Port)
 	}
 	if in == nil {
 		h.HopStart, h.HopEnd = defStart, defEnd
@@ -253,6 +290,103 @@ func askHy2Range(h *Hy2, mode string) {
 		h.HopStart, h.HopEnd = s, e
 		return
 	}
+}
+
+// parseHy2Bandwidth 解析客户端视角上/下行带宽（Mbps），0/off/bbr/reset 返回 0,0 恢复 BBR
+func parseHy2Bandwidth(raw string) (int, int, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" || s == "0" || strings.EqualFold(s, "off") || strings.EqualFold(s, "bbr") || strings.EqualFold(s, "reset") {
+		return 0, 0, nil
+	}
+	var a, b string
+	var ok bool
+	switch {
+	case strings.Contains(s, "/"):
+		a, b, ok = strings.Cut(s, "/")
+	case strings.Contains(s, ","):
+		a, b, ok = strings.Cut(s, ",")
+	case strings.Contains(s, "，"):
+		a, b, ok = strings.Cut(s, "，")
+	default:
+		fs := strings.Fields(s)
+		if len(fs) == 2 {
+			a, b, ok = fs[0], fs[1], true
+		}
+	}
+	if !ok {
+		return 0, 0, errors.New("格式不对，请输入 上行/下行（例如 30/200）或 0 恢复 BBR")
+	}
+	cleanNum := func(v string) (int, error) {
+		v = strings.ToLower(strings.TrimSpace(v))
+		v = strings.TrimSuffix(v, "mbps")
+		v = strings.TrimSuffix(v, "m")
+		v = strings.TrimSpace(v)
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 || n > 100000 {
+			return 0, errors.New("带宽需为 1-100000 的整数（单位 Mbps）")
+		}
+		return n, nil
+	}
+	up, err := cleanNum(a)
+	if err != nil {
+		return 0, 0, err
+	}
+	down, err := cleanNum(b)
+	if err != nil {
+		return 0, 0, err
+	}
+	return up, down, nil
+}
+
+func hy2BandwidthLabel(h *Hy2) string {
+	if h != nil && h.UpMbps > 0 && h.DownMbps > 0 {
+		return fmt.Sprintf("Brutal 上%d/下%dM", h.UpMbps, h.DownMbps)
+	}
+	return "BBR"
+}
+
+func askHy2Bandwidth(h *Hy2) {
+	if in == nil || h == nil {
+		return
+	}
+	defStr := "0"
+	if h.UpMbps > 0 && h.DownMbps > 0 {
+		defStr = fmt.Sprintf("%d/%d", h.UpMbps, h.DownMbps)
+	}
+	for {
+		raw := ask("客户端上行/下行带宽 Mbps（如 30/200 启 Brutal，填 0 或回车默认 BBR）", defStr)
+		up, down, err := parseHy2Bandwidth(raw)
+		if err != nil {
+			warn("%v", err)
+			continue
+		}
+		h.UpMbps, h.DownMbps = up, down
+		return
+	}
+}
+
+func setHy2BandwidthCmd(st *State, raw string) {
+	if st.Hy2 == nil {
+		warn("Hysteria2 没装")
+		return
+	}
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		askHy2Bandwidth(st.Hy2)
+	} else {
+		up, down, err := parseHy2Bandwidth(raw)
+		if err != nil {
+			warn("%v", err)
+			return
+		}
+		st.Hy2.UpMbps, st.Hy2.DownMbps = up, down
+	}
+	applyAll(st)
+	if st.Hy2.UpMbps > 0 && st.Hy2.DownMbps > 0 {
+		ok("Hy2 已启用 Brutal：客户端上行 %d / 下行 %d Mbps（服务端已自动对调方向，请刷新 Clash/mihomo 订阅生效）", st.Hy2.UpMbps, st.Hy2.DownMbps)
+		return
+	}
+	ok("Hy2 已恢复默认 BBR（请刷新 Clash/mihomo 订阅生效）")
 }
 
 // ── 双栈 IP 模式与双节点生成 ─────────────────────────
@@ -630,6 +764,9 @@ func buildHy2Nodes(st *State, base string) []node {
 	}
 	extra += fmt.Sprintf("    obfs: gecko\n    obfs-password: %s\n    obfs-min-packet-size: %d\n    obfs-max-packet-size: %d\n",
 		q(h.Obfs), h.CMinPkt, h.CMaxPkt)
+	if h.UpMbps > 0 && h.DownMbps > 0 {
+		extra += fmt.Sprintf("    up: \"%d Mbps\"\n    down: \"%d Mbps\"\n", h.UpMbps, h.DownMbps)
+	}
 	var ns []node
 	for _, tg := range tlsTargets(st) {
 		n := base + "-Hy2" + tg.suffix

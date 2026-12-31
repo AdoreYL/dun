@@ -107,9 +107,12 @@ func changePort(st *State) {
 	oldPort, oldPub := curPorts(st, k)
 	oldSub := subBase(st)
 	var port int
-	if k == "hy2" {
+	switch k {
+	case "hy2":
 		port = askUDPPort(st, oldPort)
-	} else {
+	case "ss2022":
+		port = askSS2022Port(st, oldPort)
+	default:
 		port = askPort(st, protoLabel(k)+" 新端口", oldPort, k)
 	}
 	addrs, _ := net.InterfaceAddrs()
@@ -123,7 +126,8 @@ func changePort(st *State) {
 	case "hy2":
 		st.Hy2.Port, st.Hy2.PubPort = port, pub
 		fwOpenProto(fmt.Sprint(port), "udp")
-		askHy2Range(st.Hy2, st.PortMode)
+		askHy2Range(st, st.Hy2)
+		askHy2Bandwidth(st.Hy2)
 		if st.Hy2.HopStart > 0 {
 			fwOpenProto(fmt.Sprintf("%d:%d", st.Hy2.HopStart, st.Hy2.HopEnd), "udp")
 			info("云安全组请放行 UDP %d 和 %d-%d", pub, st.Hy2.HopStart, st.Hy2.HopEnd)
@@ -191,6 +195,7 @@ func resetSecret(st *State) {
 	case "hy2":
 		fresh := newHy2(st.Hy2.Port, st.Hy2.PubPort)
 		fresh.HopStart, fresh.HopEnd = st.Hy2.HopStart, st.Hy2.HopEnd
+		fresh.UpMbps, fresh.DownMbps = st.Hy2.UpMbps, st.Hy2.DownMbps
 		st.Hy2 = fresh
 	case "ss2022":
 		resetSS2022Secret(st)
@@ -379,17 +384,26 @@ func syncIP(st *State) {
 	o4, o6 := st.IP4, st.IP6
 	detectIP(st)
 	info("公网 IP：%s %s", st.IP4, st.IP6)
-	if o4 == st.IP4 && o6 == st.IP6 && !confirm("IP 没变，还要重写解析？", false) {
-		return
+	needDNS := st.TLS != nil || st.WS != nil
+	if o4 == st.IP4 && o6 == st.IP6 {
+		if !needDNS {
+			info("IP 没变")
+			return
+		}
+		if !confirm("IP 没变，还要重写解析？", false) {
+			return
+		}
 	}
-	c := cfLogin()
-	if st.TLS != nil {
-		st.TLS.RecordID = dnsSet(st, c, st.TLS.Host, false)
-		ok("%s 已指向新 IP", st.TLS.Host)
-	}
-	if st.WS != nil {
-		st.WS.RecordID = dnsSet(st, c, st.WS.Host, true)
-		ok("%s 已指向新 IP", st.WS.Host)
+	if needDNS {
+		c := cfLogin()
+		if st.TLS != nil {
+			st.TLS.RecordID = dnsSet(st, c, st.TLS.Host, false)
+			ok("%s 已指向新 IP", st.TLS.Host)
+		}
+		if st.WS != nil {
+			st.WS.RecordID = dnsSet(st, c, st.WS.Host, true)
+			ok("%s 已指向新 IP", st.WS.Host)
+		}
 	}
 	st.save()
 	showLinks(st)
@@ -515,9 +529,11 @@ func statusLine(st *State) {
 	fmt.Printf("  Reality 偷自己: %s   AnyTLS: %s   CF WS: %s\n", p(st.Reality != nil, r), p(st.AnyTLS != nil, a), p(st.WS != nil, w))
 	h := ""
 	if st.Hy2 != nil {
-		h = fmt.Sprintf("UDP %d", st.Hy2.Port)
+		bw := hy2BandwidthLabel(st.Hy2)
 		if st.Hy2.HopStart > 0 {
-			h += fmt.Sprintf("（跳跃 %d-%d）", st.Hy2.HopStart, st.Hy2.HopEnd)
+			h = fmt.Sprintf("UDP %d（跳跃 %d-%d，%s）", st.Hy2.Port, st.Hy2.HopStart, st.Hy2.HopEnd, bw)
+		} else {
+			h = fmt.Sprintf("UDP %d（%s）", st.Hy2.Port, bw)
 		}
 	}
 	fmt.Printf("  Hysteria2: %s\n", p(st.Hy2 != nil, h))

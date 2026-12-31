@@ -209,31 +209,31 @@ func TestParsePortRangeAndAskHy2Range(t *testing.T) {
 
 	h := &Hy2{Port: 15000}
 	in = bufio.NewReader(strings.NewReader("21000-22000\n"))
-	askHy2Range(h, portDirect)
+	askHy2Range(&State{PortMode: portDirect}, h)
 	if h.HopStart != 21000 || h.HopEnd != 22000 {
 		t.Fatalf("自定义跳跃范围 = %d-%d，预期 21000-22000", h.HopStart, h.HopEnd)
 	}
 
 	in = bufio.NewReader(strings.NewReader("\n"))
-	askHy2Range(h, portDirect)
+	askHy2Range(&State{PortMode: portDirect}, h)
 	if h.HopStart != 21000 || h.HopEnd != 22000 {
 		t.Fatalf("回车应保留原范围 21000-22000，实际 %d-%d", h.HopStart, h.HopEnd)
 	}
 
 	in = bufio.NewReader(strings.NewReader("0\n"))
-	askHy2Range(h, portDirect)
+	askHy2Range(&State{PortMode: portDirect}, h)
 	if h.HopStart != 0 || h.HopEnd != 0 {
 		t.Fatalf("输入 0 应走单端口，实际 %d-%d", h.HopStart, h.HopEnd)
 	}
 
 	in = nil
-	askHy2Range(h, portDirect)
+	askHy2Range(&State{PortMode: portDirect}, h)
 	if h.HopStart <= 0 || h.HopEnd <= h.HopStart || (h.Port >= h.HopStart && h.Port <= h.HopEnd) {
 		t.Fatalf("in==nil 应分配合法随机范围，实际 %d-%d", h.HopStart, h.HopEnd)
 	}
 
 	in = bufio.NewReader(strings.NewReader("21000-22000\n"))
-	askHy2Range(h, portMapped)
+	askHy2Range(&State{PortMode: portMapped}, h)
 	if h.HopStart != 0 || h.HopEnd != 0 {
 		t.Fatalf("映射端口模式不应启用跳跃，实际 %d-%d", h.HopStart, h.HopEnd)
 	}
@@ -655,5 +655,132 @@ func TestAppendSubLinks(t *testing.T) {
 	appendSubLinks(stSSOnly, &bSS, &qSS)
 	if bSS.Len() != 0 || len(qSS) != 0 {
 		t.Fatalf("纯落地无 HTTPS 订阅服务时不应输出订阅链接: %q %v", bSS.String(), qSS)
+	}
+}
+
+func TestUDPPortBusyAndReservedSS2022(t *testing.T) {
+	st := &State{
+		Hy2:    &Hy2{Port: 30001, HopStart: 31000, HopEnd: 31010},
+		SS2022: &SS2022{Port: 32001},
+		Outbounds: []*Outbound{
+			{Name: "warp", Config: map[string]any{"listen_port": 33001}},
+		},
+	}
+
+	if !st.udpPortBusy(30001, "") {
+		t.Fatal("应检测到 Hy2 主端口占用")
+	}
+	if st.udpPortBusy(30001, "hy2") {
+		t.Fatal("skip=hy2 时不应报 Hy2 主端口冲突")
+	}
+	if !st.udpPortBusy(31005, "") {
+		t.Fatal("应检测到 Hy2 跳跃范围占用")
+	}
+	if st.udpPortBusy(31005, "hy2") {
+		t.Fatal("skip=hy2 时不应报 Hy2 跳跃范围冲突")
+	}
+	if !st.udpPortBusy(32001, "") || !st.udpPortBusy(32001, "hy2") {
+		t.Fatal("应检测到 SS2022 端口占用")
+	}
+	if st.udpPortBusy(32001, "ss2022") {
+		t.Fatal("skip=ss2022 时不应报 SS2022 自身端口冲突")
+	}
+	if !st.udpPortBusy(33001, "") || !st.udpPortBusy(33001, "ss2022") || !st.udpPortBusy(33001, "hy2") {
+		t.Fatal("应检测到 WARP listen_port 占用")
+	}
+	if st.udpPortBusy(34001, "") {
+		t.Fatal("空闲端口不应误报占用")
+	}
+	if !reservedNames["ss2022"] {
+		t.Fatal("reservedNames 应保留 ss2022 以防出站与入站 tag 撞名")
+	}
+}
+
+func TestHy2BandwidthBrutalAndBBR(t *testing.T) {
+	valid := []struct {
+		raw      string
+		up, down int
+	}{
+		{"0", 0, 0},
+		{"off", 0, 0},
+		{"BBR", 0, 0},
+		{"reset", 0, 0},
+		{"", 0, 0},
+		{"30/200", 30, 200},
+		{"30, 200", 30, 200},
+		{"30 200", 30, 200},
+		{"30Mbps/200m", 30, 200},
+	}
+	for _, tc := range valid {
+		up, down, err := parseHy2Bandwidth(tc.raw)
+		if err != nil || up != tc.up || down != tc.down {
+			t.Fatalf("parseHy2Bandwidth(%q) = (%d, %d, %v)，预期 (%d, %d, nil)", tc.raw, up, down, err, tc.up, tc.down)
+		}
+	}
+
+	for _, bad := range []string{"30", "0/200", "30/0", "-1/100", "30/100001", "abc/def", "30/200/300"} {
+		if _, _, err := parseHy2Bandwidth(bad); err == nil {
+			t.Fatalf("parseHy2Bandwidth(%q) 预期报错但返回 nil", bad)
+		}
+	}
+
+	st := &State{
+		IP4:      "203.0.113.5",
+		NodeName: "OSA",
+		Token:    "tok1",
+		TLS:      &TLSHost{Host: "n1.example.com"},
+		Hy2:      &Hy2{Port: 28202, PubPort: 28202, Password: "pw2", Obfs: "ob1", MinPkt: 400, MaxPkt: 900, CMinPkt: 400, CMaxPkt: 900, HopSec: 20},
+	}
+
+	// 1) 默认 0/0：BBR 模式，服务端与 Clash 订阅均不输出带宽字段
+	cfg, _ := sbConfig(st)
+	inb := cfg["inbounds"].([]any)[0].(map[string]any)
+	if _, has := inb["up_mbps"]; has {
+		t.Fatalf("BBR 模式不应写入 up_mbps: %#v", inb)
+	}
+	if _, has := inb["down_mbps"]; has {
+		t.Fatalf("BBR 模式不应写入 down_mbps: %#v", inb)
+	}
+	clashBBR, ok := subClashProto(st, "hy2")
+	if !ok || strings.Contains(clashBBR, "up:") || strings.Contains(clashBBR, "down:") {
+		t.Fatalf("BBR 模式 Clash 订阅不应输出 up/down:\n%s", clashBBR)
+	}
+	if got := hy2BandwidthLabel(st.Hy2); got != "BBR" {
+		t.Fatalf("hy2BandwidthLabel = %q，预期 BBR", got)
+	}
+
+	// 2) 设为客户端上行 30 / 下行 200：服务端方向自动对调，Clash 订阅原样下发客户端视角
+	st.Hy2.UpMbps, st.Hy2.DownMbps = 30, 200
+	cfg, _ = sbConfig(st)
+	inb = cfg["inbounds"].([]any)[0].(map[string]any)
+	if inb["up_mbps"] != 200 || inb["down_mbps"] != 30 {
+		t.Fatalf("Brutal 服务端方向未正确对调: up_mbps=%v down_mbps=%v（预期 200/30）", inb["up_mbps"], inb["down_mbps"])
+	}
+	clashBrutal, ok := subClashProto(st, "hy2")
+	if !ok || !strings.Contains(clashBrutal, `up: "30 Mbps"`) || !strings.Contains(clashBrutal, `down: "200 Mbps"`) {
+		t.Fatalf("Brutal 模式 Clash 订阅缺少正确 up/down:\n%s", clashBrutal)
+	}
+	if got := hy2BandwidthLabel(st.Hy2); got != "Brutal 上30/下200M" {
+		t.Fatalf("hy2BandwidthLabel = %q，预期 Brutal 上30/下200M", got)
+	}
+
+	// 3) 交互输入验证：设置 -> 回车保留 -> 填 0 恢复 BBR
+	oldIn := in
+	t.Cleanup(func() { in = oldIn })
+	h := &Hy2{}
+	in = bufio.NewReader(strings.NewReader("40/150\n"))
+	askHy2Bandwidth(h)
+	if h.UpMbps != 40 || h.DownMbps != 150 {
+		t.Fatalf("交互设置后带宽 = %d/%d，预期 40/150", h.UpMbps, h.DownMbps)
+	}
+	in = bufio.NewReader(strings.NewReader("\n"))
+	askHy2Bandwidth(h)
+	if h.UpMbps != 40 || h.DownMbps != 150 {
+		t.Fatalf("回车应保留原值 40/150，实际 %d/%d", h.UpMbps, h.DownMbps)
+	}
+	in = bufio.NewReader(strings.NewReader("0\n"))
+	askHy2Bandwidth(h)
+	if h.UpMbps != 0 || h.DownMbps != 0 {
+		t.Fatalf("输入 0 应恢复 BBR (0/0)，实际 %d/%d", h.UpMbps, h.DownMbps)
 	}
 }
